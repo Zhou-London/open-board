@@ -12,21 +12,18 @@
   <a href="https://www.heroui.com">
     <img alt="HeroUI v3" src="https://img.shields.io/badge/HeroUI-v3-111827?style=for-the-badge&logo=nextui&logoColor=white" />
   </a>
-  <a href="https://tailwindcss.com">
-    <img alt="Tailwind CSS v4" src="https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white" />
+  <a href="https://agentclientprotocol.com">
+    <img alt="ACP Compatible" src="https://img.shields.io/badge/ACP-Compatible-0EA5E9?style=for-the-badge&logo=probot&logoColor=white" />
   </a>
   <a href="https://modelcontextprotocol.io">
-    <img alt="MCP Streamable HTTP + stdio" src="https://img.shields.io/badge/MCP-HTTP_%2B_stdio-2563EB?style=for-the-badge&logo=modelcontextprotocol&logoColor=white" />
-  </a>
-  <a href="https://agentclientprotocol.com">
-    <img alt="ACP Compatible" src="https://img.shields.io/badge/Protocol-ACP-0EA5E9?style=for-the-badge&logo=probot&logoColor=white" />
+    <img alt="MCP HTTP + stdio" src="https://img.shields.io/badge/MCP-HTTP_%2B_stdio-2563EB?style=for-the-badge&logo=modelcontextprotocol&logoColor=white" />
   </a>
 </p>
 
 <p>
+  <img alt="Tailwind CSS v4" src="https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" />
   <img alt="Node.js" src="https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white" />
   <img alt="pnpm Workspace" src="https://img.shields.io/badge/pnpm-Monorepo-F69220?style=flat-square&logo=pnpm&logoColor=white" />
-  <img alt="Responsive" src="https://img.shields.io/badge/Responsive-320px_to_Desktop-6366F1?style=flat-square" />
   <img alt="Apple Pencil" src="https://img.shields.io/badge/Canvas-Apple_Pencil_Ready-EC4899?style=flat-square" />
   <img alt="Plugins" src="https://img.shields.io/badge/Plugins-Dynamic_External_ESM-10B981?style=flat-square" />
 </p>
