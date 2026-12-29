@@ -1,6 +1,6 @@
 <div align="center">
 
-<img width="100%" alt="Open Board Banner" src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:1d4ed8,100:0284c7&height=220&section=header&text=Open%20Board&fontSize=56&fontColor=ffffff&fontAlignY=38&desc=Spatial%20Agent%20UI%20%26%20Infinite%20Component%20Whiteboard%20for%20ACP&descSize=17&descAlignY=62&animation=fadeIn" />
+<img width="100%" alt="Open Board Banner" src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:1d4ed8,100:0284c7&height=220&section=header&text=Open%20Board&fontSize=56&fontColor=ffffff&fontAlignY=38&desc=Spatial%20Agent%20UI%20%E2%80%A2%20Infinite%20Component%20Whiteboard%20for%20ACP&descSize=17&descAlignY=62&animation=fadeIn" />
 
 <p>
   <a href="https://github.com/Zhou-London/open-board">
