@@ -42,43 +42,43 @@ classes: {
   }
 }
 
-web: "Web UI · @open-board/web" {
+web: "Web" {
   class: top_group
 
-  canvas: "Spatial Canvas\nHeroUI v3 · Native Zoom" { class: box }
-  widgets: "5 Core Widgets\nChat · Card · Code · Web · Ink" { class: box }
-  sdk: "Host SDK\nDynamic ESM & CSS" { class: box }
+  canvas: "Canvas" { class: box }
+  widgets: "Widgets" { class: box }
+  sdk: "Host SDK" { class: box }
 }
 
-server: "Host Server" {
+server: "Server" {
   class: mid_group
 
-  acp: "ACP Runtime\nSessions · Permissions" { class: box }
-  mcp: "MCP & Board Store\n/mcp · Read-Only CWD" { class: box }
-  plugins: "PluginHost\nLoader · Asset Proxy" { class: box }
+  acp: "ACP Runtime" { class: box }
+  mcp: "MCP & Store" { class: box }
+  plugins: "PluginHost" { class: box }
 }
 
 agents: "ACP Clients" {
   class: bottom_group
 
-  agy: "Antigravity\nagy acp" { class: box }
-  hermes: "Hermes\nhermes-acp" { class: box }
-  other: "Custom\nAny ACP CLI" { class: box }
+  agy: "Antigravity" { class: box }
+  hermes: "Hermes" { class: box }
+  other: "Custom ACP" { class: box }
 }
 
 ext: "External Plugins" {
   class: bottom_group
 
-  manifest: "open-board-plugin.json" { class: box }
-  bundles: "Server + Web ESM\nReuses Host React" { class: box }
+  manifest: "Manifest" { class: box }
+  bundle: "Plugin Bundle" { class: box }
 
-  manifest -> bundles { class: edge }
+  manifest -> bundle { class: edge }
 }
 
-web.canvas <-> server.acp: "REST / WS" { class: edge }
-web.widgets <-> server.mcp: "Boards & Files" { class: edge }
-web.sdk <-> server.plugins: "Plugin Assets" { class: edge }
+web.canvas <-> server.acp: "WebSocket" { class: edge }
+web.widgets <-> server.mcp: "Board State" { class: edge }
+web.sdk <-> server.plugins: "ESM Assets" { class: edge }
 
-server.acp <-> agents: "ACP stdio" { class: edge }
-server.mcp <-> agents: "HTTP / stdio MCP" { class: edge }
-server.plugins -> ext.manifest: "Runtime import()" { class: edge }
+server.acp <-> agents: "ACP" { class: edge }
+server.mcp <-> agents: "MCP" { class: edge }
+server.plugins -> ext.manifest: "import()" { class: edge }
