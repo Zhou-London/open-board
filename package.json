@@ -1,0 +1,13 @@
+{
+  "name": "open-board",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Spatial Agent UI & infinite component whiteboard for any ACP-compatible AI agent, with toggleable plugins.",
+  "packageManager": "pnpm@12.15.0",
+  "scripts": {
+    "typecheck": "pnpm --filter @open-board/core build && pnpm -r typecheck",
+    "build": "pnpm --filter @open-board/core build && pnpm --filter @open-board/server build && pnpm --filter @open-board/web build",
+    "test": "pnpm --filter @open-board/core build && pnpm --filter @open-board/server test",
+    "start": "node packages/server/dist/src/cli.js"
+  }
+}

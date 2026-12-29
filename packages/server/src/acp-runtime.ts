@@ -1,0 +1,1250 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type {
+  AcpAgentCapabilities,
+  AcpAgentProfile,
+  ChatMessage,
+  PermissionMode,
+  PermissionOption,
+  PermissionRequestEvent,
+  PermissionResolveRequest,
+  ToolEventSummary,
+} from '@open-board/core';
+import type { PermissionHookInput, PermissionHookResult } from '@open-board/core/server';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+export type AcpContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mimeType: string; data: string }
+  | { type: 'audio'; mimeType: string; data: string };
+
+export interface AcpConfigOptionChoice {
+  value: string;
+  name?: string;
+}
+
+export interface AcpConfigOption {
+  id: string;
+  name?: string;
+  currentValue?: string;
+  options?: AcpConfigOptionChoice[];
+}
+
+export interface AcpTurnHandlers {
+  onChunk?: (delta: string, fullText: string) => void;
+  onToolEvent?: (tool: ToolEventSummary) => void;
+}
+
+export interface AcpPromptResult {
+  stopReason: string;
+  text: string;
+}
+
+export interface AcpListedSession {
+  sessionId: string;
+  cwd: string;
+  title: string;
+  updatedAt: string;
+}
+
+export interface RawPermissionParams {
+  sessionId?: string;
+  toolCall?: {
+    toolCallId?: string;
+    title?: string;
+    name?: string;
+    kind?: string;
+    rawInput?: Record<string, unknown>;
+    locations?: Array<{ path?: string }>;
+  };
+  options?: PermissionOption[];
+}
+
+export interface PermissionEvaluationContext {
+  boardId?: string;
+  cwd: string;
+  permissionMode: PermissionMode;
+  pluginHooks?: Array<(input: PermissionHookInput) => PermissionHookResult | null>;
+}
+
+export interface PermissionDecision {
+  action: 'allow' | 'ask';
+  reason: string;
+  toolName: string;
+  title: string;
+  description: string;
+  command?: string;
+  targetPath?: string;
+}
+
+const READ_TOOL_NAMES = new Set([
+  'read_file',
+  'view_file',
+  'list_dir',
+  'find_by_name',
+  'grep_search',
+  'read_resource',
+  'list_resources',
+  'glob',
+  'grep',
+  'read',
+  'ls',
+]);
+const WRITE_TOOL_NAMES = new Set([
+  'write_file',
+  'edit_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'write_to_file',
+  'apply_patch',
+  'create_file',
+  'edit',
+  'write',
+]);
+const EXEC_TOOL_NAMES = new Set([
+  'run_command',
+  'bash',
+  'shell',
+  'execute_command',
+  'terminal',
+  'delete_file',
+  'remove_file',
+]);
+const CORE_MCP_TOOL_NAMES = new Set([
+  'board_get_state',
+  'board_upsert_card',
+  'board_render_web_widget',
+  'board_open_file',
+  'board_focus_widget',
+  'board_remove_widget',
+  'studio_upsert_knowledge_card',
+  'studio_render_interactive_widget',
+  'studio_get_board_state',
+  'studio_open_sketch_pad',
+]);
+const CATASTROPHIC_CMD_RE =
+  /(?:^|\s|;|&|\|)(?:rm\s+-[^\s]*r[^\s]*f[^\s]*\s+\/(?:\s|$|\*)|mkfs(?:\.[a-z0-9]+)?\s|dd\s+if=.*of=\/dev\/|shutdown\s|reboot\b|:\(\)\s*\{)/i;
+
+function extractString(obj: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  return undefined;
+}
+
+function isPathInsideDir(parentDir: string, candidate: string): boolean {
+  const rel = path.relative(path.resolve(parentDir), path.resolve(candidate));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function resolveCandidatePath(cwd: string, rawPath: string): string {
+  return path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(cwd, rawPath);
+}
+
+function friendlyToolLabel(rawName: string): string {
+  const clean = rawName
+    .replace(/^mcp__(?:open-board|studio)__/i, '')
+    .replace(/^(?:open-board|studio):/i, '');
+  const map: Record<string, string> = {
+    board_upsert_card: '更新白板卡片',
+    board_render_web_widget: '生成交互实验组件',
+    board_open_file: '贴出代码预览卡',
+    board_get_state: '读取白板状态',
+    board_focus_widget: '聚焦白板组件',
+    board_remove_widget: '移除白板组件',
+    vault_push_quiz: '发布测试题卡',
+    vault_propose_archive: '生成归档笔记草稿',
+    studio_upsert_knowledge_card: '更新白板卡片',
+    studio_render_interactive_widget: '生成交互实验组件',
+    studio_push_quiz: '发布测试题卡',
+    studio_propose_archive: '生成归档笔记草稿',
+    studio_get_board_state: '读取白板状态',
+    read_file: '读取文件',
+    grep_search: '检索代码',
+    run_command: '执行命令',
+  };
+  return map[clean] ?? clean;
+}
+
+function extractTextFromChunkContent(content: unknown): string {
+  if (!content) return '';
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content.map(extractTextFromChunkContent).join('');
+  }
+  if (typeof content === 'object') {
+    const rec = content as Record<string, unknown>;
+    if (typeof rec.text === 'string') return rec.text;
+    if (rec.content) return extractTextFromChunkContent(rec.content);
+  }
+  return '';
+}
+
+/**
+ * Pure, testable permission evaluator supporting `auto` and `ask` modes plus plugin hooks.
+ */
+export function evaluateBoardPermission(
+  params: RawPermissionParams,
+  ctx: PermissionEvaluationContext,
+): PermissionDecision {
+  const tc = params.toolCall ?? {};
+  const rawInput = tc.rawInput ?? {};
+  const explicitToolName = (
+    tc.name ||
+    extractString(rawInput, ['tool', 'tool_name', 'name']) ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const toolName = (
+    tc.name ||
+    extractString(rawInput, ['tool', 'tool_name', 'name']) ||
+    tc.title ||
+    tc.kind ||
+    'unknown_tool'
+  ).trim();
+  const lowerTool = toolName.toLowerCase();
+  const kind = (tc.kind ?? '').toLowerCase();
+
+  const command = extractString(rawInput, ['CommandLine', 'command', 'cmd', 'script']);
+  const rawPath =
+    extractString(rawInput, [
+      'Path',
+      'path',
+      'file_path',
+      'TargetFile',
+      'filePath',
+      'DirectoryPath',
+    ]) || tc.locations?.find((l) => typeof l?.path === 'string')?.path;
+  const resolvedPath = rawPath ? resolveCandidatePath(ctx.cwd, rawPath) : undefined;
+  const serverName = extractString(rawInput, ['serverName', 'server_name', 'ServerName']);
+
+  const baseInfo = {
+    toolName,
+    title: tc.title || toolName,
+    description: command
+      ? `请求执行命令：${command}`
+      : resolvedPath
+        ? `请求访问路径：${resolvedPath}`
+        : `请求调用工具：${toolName}`,
+    command,
+    targetPath: resolvedPath,
+  };
+
+  // Safety guard even in auto mode: catastrophic system destruction always asks
+  if (command && CATASTROPHIC_CMD_RE.test(command)) {
+    return { ...baseInfo, action: 'ask', reason: 'catastrophic_command_guard' };
+  }
+
+  // Auto mode approves regular tool calls seamlessly
+  if (ctx.permissionMode === 'auto') {
+    return { ...baseInfo, action: 'allow', reason: 'auto_permission_mode' };
+  }
+
+  const isExecOrDelete =
+    Boolean(command) ||
+    kind === 'execute' ||
+    kind === 'delete' ||
+    EXEC_TOOL_NAMES.has(lowerTool) ||
+    EXEC_TOOL_NAMES.has(explicitToolName);
+  const isWriteOrEdit =
+    kind === 'edit' ||
+    kind === 'write' ||
+    WRITE_TOOL_NAMES.has(lowerTool) ||
+    WRITE_TOOL_NAMES.has(explicitToolName);
+
+  // 1) Open Board core MCP tools
+  const isCoreMcp =
+    serverName === 'open-board' ||
+    serverName === 'studio' ||
+    explicitToolName.startsWith('mcp__open-board__') ||
+    explicitToolName.startsWith('mcp__studio__') ||
+    CORE_MCP_TOOL_NAMES.has(explicitToolName) ||
+    (!explicitToolName &&
+      !resolvedPath &&
+      (kind === '' || kind === 'other') &&
+      (CORE_MCP_TOOL_NAMES.has(lowerTool) || lowerTool.startsWith('mcp__open-board__')));
+
+  if (!isExecOrDelete && !isWriteOrEdit && isCoreMcp) {
+    return { ...baseInfo, action: 'allow', reason: 'open_board_mcp_tool' };
+  }
+
+  // 2) Plugin permission hooks (e.g. vault-study safe vaultctl / notes writes / vault_* MCP tools)
+  if (ctx.pluginHooks && ctx.pluginHooks.length > 0) {
+    const hookInput: PermissionHookInput = {
+      boardId: ctx.boardId,
+      cwd: ctx.cwd,
+      permissionMode: ctx.permissionMode,
+      toolName,
+      explicitToolName,
+      kind,
+      command,
+      resolvedPath,
+      serverName,
+    };
+    for (const hook of ctx.pluginHooks) {
+      const verdict = hook(hookInput);
+      if (verdict) {
+        return { ...baseInfo, action: verdict.action, reason: verdict.reason };
+      }
+    }
+  }
+
+  // 3) Read-only tools strictly inside session cwd (excluding .git)
+  if (!isExecOrDelete && !isWriteOrEdit && (kind === 'read' || READ_TOOL_NAMES.has(lowerTool))) {
+    const gitDir = path.join(path.resolve(ctx.cwd), '.git');
+    if (!resolvedPath) {
+      return { ...baseInfo, action: 'allow', reason: 'read_tool' };
+    }
+    if (isPathInsideDir(ctx.cwd, resolvedPath) && !isPathInsideDir(gitDir, resolvedPath)) {
+      return { ...baseInfo, action: 'allow', reason: 'read_inside_cwd' };
+    }
+    return { ...baseInfo, action: 'ask', reason: 'read_outside_cwd' };
+  }
+
+  return { ...baseInfo, action: 'ask', reason: 'ask_mode_requires_approval' };
+}
+
+interface PendingRpc {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: NodeJS.Timeout;
+  method: string;
+}
+
+interface PendingPermission {
+  request: PermissionRequestEvent;
+  rpcId: number | string;
+  resolveRpc: (result: unknown) => void;
+  timer: NodeJS.Timeout;
+}
+
+interface ActiveTurnState {
+  turnId: string;
+  sessionId: string;
+  text: string;
+  handlers: AcpTurnHandlers;
+  silent: boolean;
+}
+
+interface SessionReplayCollector {
+  messages: ChatMessage[];
+  activeRole: 'user' | 'assistant' | null;
+  activeText: string;
+}
+
+interface SessionMetaBinding {
+  boardId: string;
+  roomKey: string;
+  cwd: string;
+  permissionMode: PermissionMode;
+}
+
+export interface AcpClientConnectionOptions {
+  profile: AcpAgentProfile;
+  getMcpUrl: () => string;
+  getPermissionHooks: () => Array<(input: PermissionHookInput) => PermissionHookResult | null>;
+  onPermissionRequest: (event: PermissionRequestEvent) => void;
+  onPermissionResolved: (roomKey: string, requestId: string, decision: string) => void;
+}
+
+function parseCapabilities(raw: Record<string, unknown> | undefined): AcpAgentCapabilities {
+  const sc = (raw?.sessionCapabilities ?? raw?.session_capabilities ?? {}) as Record<
+    string,
+    unknown
+  >;
+  const pc = (raw?.promptCapabilities ?? raw?.prompt_capabilities ?? {}) as Record<string, unknown>;
+  const mc = (raw?.mcpCapabilities ?? raw?.mcp_capabilities ?? {}) as Record<string, unknown>;
+  const meta = (raw?._meta ?? {}) as Record<string, unknown>;
+  const agyMeta = (meta.antigravity ?? {}) as Record<string, unknown>;
+  const spMeta = (agyMeta.systemPrompt ?? {}) as Record<string, unknown>;
+
+  return {
+    loadSession: Boolean(raw?.loadSession ?? raw?.load_session ?? sc.load),
+    listSessions: Boolean(sc.list),
+    resumeSession: Boolean(sc.resume),
+    httpMcp: Boolean(mc.http),
+    imagePrompt: Boolean(pc.image),
+    audioPrompt: Boolean(pc.audio),
+    systemPromptAppend: Boolean(spMeta.append),
+  };
+}
+
+export class AcpClientConnection {
+  readonly profile: AcpAgentProfile;
+  private readonly getMcpUrl: () => string;
+  private readonly getPermissionHooks: () => Array<
+    (input: PermissionHookInput) => PermissionHookResult | null
+  >;
+  private readonly onPermissionRequest: (event: PermissionRequestEvent) => void;
+  private readonly onPermissionResolved: (
+    roomKey: string,
+    requestId: string,
+    decision: string,
+  ) => void;
+
+  private child: ChildProcessWithoutNullStreams | null = null;
+  private startPromise: Promise<void> | null = null;
+  private nextId = 1;
+  private stdoutBuf = '';
+  private stderrTail: string[] = [];
+  private version: string | undefined;
+  private capabilities: AcpAgentCapabilities = {
+    loadSession: false,
+    listSessions: false,
+    resumeSession: false,
+    httpMcp: false,
+    imagePrompt: false,
+    audioPrompt: false,
+    systemPromptAppend: false,
+  };
+  private lastError: string | undefined;
+
+  private readonly pendingRpcs = new Map<number, PendingRpc>();
+  private readonly pendingPermissions = new Map<string, PendingPermission>();
+  private readonly activeTurns = new Map<string, ActiveTurnState>();
+  private readonly replayCollectors = new Map<string, SessionReplayCollector>();
+  private readonly sessionBindings = new Map<string, SessionMetaBinding>();
+  private readonly sessionConfigs = new Map<string, AcpConfigOption[]>();
+  private readonly sessionModes = new Map<string, { currentModeId?: string; availableModes?: Array<{ id: string; name?: string }> }>();
+  private readonly loadedSessions = new Set<string>();
+  private readonly busyRooms = new Set<string>();
+
+  constructor(options: AcpClientConnectionOptions) {
+    this.profile = options.profile;
+    this.getMcpUrl = options.getMcpUrl;
+    this.getPermissionHooks = options.getPermissionHooks;
+    this.onPermissionRequest = options.onPermissionRequest;
+    this.onPermissionResolved = options.onPermissionResolved;
+  }
+
+  isConnected(): boolean {
+    return this.child !== null && !this.child.killed && this.child.exitCode === null;
+  }
+
+  isRoomBusy(roomKey: string): boolean {
+    return this.busyRooms.has(roomKey);
+  }
+
+  getSnapshot(): AcpAgentProfile {
+    return {
+      ...this.profile,
+      connected: this.isConnected(),
+      version: this.version,
+      capabilities: this.isConnected() ? { ...this.capabilities } : undefined,
+      error: this.lastError,
+    };
+  }
+
+  bindSessionMeta(sessionId: string, binding: SessionMetaBinding): void {
+    this.sessionBindings.set(sessionId, binding);
+  }
+
+  updateSessionPermissionMode(sessionId: string, mode: PermissionMode): void {
+    const existing = this.sessionBindings.get(sessionId);
+    if (existing) {
+      existing.permissionMode = mode;
+    }
+    if (this.isConnected() && this.loadedSessions.has(sessionId)) {
+      void this.trySyncNativeMode(sessionId, mode);
+    }
+  }
+
+  async ensureStarted(): Promise<void> {
+    if (this.isConnected()) return;
+    if (this.startPromise) return this.startPromise;
+    this.startPromise = this.spawnAndInitialize().finally(() => {
+      this.startPromise = null;
+    });
+    return this.startPromise;
+  }
+
+  private async spawnAndInitialize(): Promise<void> {
+    if (!this.profile.installed) {
+      this.lastError = `未找到可执行命令：${this.profile.command}`;
+      throw new Error(this.lastError);
+    }
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      SSH_CONNECTION: process.env.SSH_CONNECTION || '1',
+      ...(this.profile.env ?? {}),
+    };
+
+    const child = spawn(this.profile.command, this.profile.args, {
+      cwd: this.profile.defaultCwd || process.cwd(),
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    this.child = child;
+    this.stdoutBuf = '';
+    this.stderrTail = [];
+    this.loadedSessions.clear();
+    this.lastError = undefined;
+
+    child.stdout.setEncoding('utf-8');
+    child.stdout.on('data', (chunk: string) => this.handleStdout(chunk));
+
+    child.stderr.setEncoding('utf-8');
+    child.stderr.on('data', (chunk: string) => {
+      for (const line of chunk.split('\n')) {
+        const s = line.trim();
+        if (!s) continue;
+        this.stderrTail.push(s);
+        if (this.stderrTail.length > 40) this.stderrTail.shift();
+      }
+    });
+
+    const onTermination = (reason: string) => {
+      if (this.child === child) {
+        this.child = null;
+      }
+      this.loadedSessions.clear();
+      this.lastError = reason;
+      for (const [id, pending] of this.pendingRpcs.entries()) {
+        clearTimeout(pending.timer);
+        pending.reject(new Error(`ACP process terminated (${reason}) while waiting for ${pending.method}`));
+        this.pendingRpcs.delete(id);
+      }
+      for (const [reqId, perm] of this.pendingPermissions.entries()) {
+        clearTimeout(perm.timer);
+        this.pendingPermissions.delete(reqId);
+      }
+    };
+
+    child.on('error', (err) => onTermination(`spawn error: ${err.message}`));
+    child.on('exit', (code, signal) =>
+      onTermination(`exit code=${code ?? 'null'} signal=${signal ?? 'null'}`),
+    );
+
+    const initRes = (await this.sendRequest(
+      'initialize',
+      {
+        protocolVersion: 1,
+        clientCapabilities: {},
+        clientInfo: { name: 'open-board', version: '0.1.0' },
+      },
+      20_000,
+    )) as {
+      agentInfo?: { name?: string; version?: string };
+      agentCapabilities?: Record<string, unknown>;
+    };
+
+    this.version = initRes?.agentInfo?.version;
+    this.capabilities = parseCapabilities(initRes?.agentCapabilities);
+  }
+
+  private handleStdout(chunk: string): void {
+    this.stdoutBuf += chunk;
+    const lines = this.stdoutBuf.split('\n');
+    this.stdoutBuf = lines.pop() ?? '';
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(trimmed) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      this.handleJsonRpcMessage(msg);
+    }
+  }
+
+  private handleJsonRpcMessage(msg: Record<string, unknown>): void {
+    const hasId = msg.id !== undefined && msg.id !== null;
+    const hasMethod = typeof msg.method === 'string';
+
+    // Response to our outgoing request
+    if (hasId && !hasMethod) {
+      const id = Number(msg.id);
+      const pending = this.pendingRpcs.get(id);
+      if (!pending) return;
+      this.pendingRpcs.delete(id);
+      clearTimeout(pending.timer);
+      if (msg.error) {
+        const errObj = msg.error as { message?: string; code?: number };
+        pending.reject(
+          new Error(errObj.message || `ACP error ${errObj.code ?? ''} on ${pending.method}`),
+        );
+      } else {
+        pending.resolve(msg.result);
+      }
+      return;
+    }
+
+    // Incoming request from agent (e.g. session/request_permission)
+    if (hasId && hasMethod) {
+      const method = String(msg.method);
+      const rpcId = msg.id as number | string;
+      const params = (msg.params ?? {}) as Record<string, unknown>;
+      if (method === 'session/request_permission') {
+        void this.handlePermissionRequest(rpcId, params as unknown as RawPermissionParams);
+      } else {
+        this.writeJsonRpc({
+          jsonrpc: '2.0',
+          id: rpcId,
+          error: { code: -32601, message: `Unsupported client method: ${method}` },
+        });
+      }
+      return;
+    }
+
+    // Notification
+    if (hasMethod) {
+      const method = String(msg.method);
+      if (method === 'session/update') {
+        this.handleSessionUpdate((msg.params ?? {}) as Record<string, unknown>);
+      }
+    }
+  }
+
+  private handleSessionUpdate(params: Record<string, unknown>): void {
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId : '';
+    const update = (params.update ?? params) as Record<string, unknown>;
+    const kind = String(update.sessionUpdate ?? update.type ?? '');
+
+    // Replay collector during session/load
+    const collector = this.replayCollectors.get(sessionId);
+    if (collector) {
+      if (kind === 'user_message_chunk' || kind === 'agent_message_chunk') {
+        const role: 'user' | 'assistant' = kind === 'user_message_chunk' ? 'user' : 'assistant';
+        const delta = extractTextFromChunkContent(update.content ?? update.text ?? update.delta);
+        if (delta) {
+          if (collector.activeRole && collector.activeRole !== role && collector.activeText.trim()) {
+            collector.messages.push({
+              id: `hist_${crypto.randomBytes(4).toString('hex')}`,
+              role: collector.activeRole,
+              text: collector.activeText,
+              createdAt: new Date().toISOString(),
+            });
+            collector.activeText = '';
+          }
+          collector.activeRole = role;
+          collector.activeText += delta;
+        }
+      }
+      return;
+    }
+
+    // Active streaming turn
+    const turn = this.activeTurns.get(sessionId);
+    if (!turn) return;
+
+    if (kind === 'agent_message_chunk') {
+      const delta = extractTextFromChunkContent(update.content ?? update.text ?? update.delta);
+      if (delta) {
+        turn.text += delta;
+        turn.handlers.onChunk?.(delta, turn.text);
+      }
+      return;
+    }
+
+    if (kind === 'tool_call' || kind === 'tool_call_update') {
+      const id = String(update.toolCallId ?? update.id ?? `tool_${Date.now()}`);
+      const rawName = String(update.title ?? update.name ?? update.kind ?? '工具调用');
+      const rawStatus = String(update.status ?? 'in_progress').toLowerCase();
+      const status: ToolEventSummary['status'] =
+        rawStatus === 'completed' || rawStatus === 'done' || rawStatus === 'succeeded'
+          ? 'completed'
+          : rawStatus === 'failed' || rawStatus === 'error' || rawStatus === 'cancelled'
+            ? 'failed'
+            : 'running';
+      turn.handlers.onToolEvent?.({
+        id,
+        name: rawName,
+        status,
+        label: friendlyToolLabel(rawName),
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  private pickOptionId(
+    options: PermissionOption[] | undefined,
+    preferredKinds: string[],
+  ): string {
+    const list = Array.isArray(options) ? options : [];
+    for (const kind of preferredKinds) {
+      const found = list.find((o) => o.kind === kind);
+      if (found) return found.optionId;
+    }
+    return list[0]?.optionId ?? 'allow_once';
+  }
+
+  private async handlePermissionRequest(
+    rpcId: number | string,
+    params: RawPermissionParams,
+  ): Promise<void> {
+    const sessionId = params.sessionId ?? '';
+    const binding = this.sessionBindings.get(sessionId);
+    const cwd = binding?.cwd || this.profile.defaultCwd || process.cwd();
+    const permissionMode: PermissionMode = binding?.permissionMode ?? 'auto';
+    const roomKey = binding?.roomKey ?? 'global';
+    const options = Array.isArray(params.options) ? params.options : [];
+
+    const decision = evaluateBoardPermission(params, {
+      boardId: binding?.boardId,
+      cwd,
+      permissionMode,
+      pluginHooks: this.getPermissionHooks(),
+    });
+
+    if (decision.action === 'allow') {
+      const optionId = this.pickOptionId(options, ['allow_once', 'allow_always']);
+      this.writeJsonRpc({
+        jsonrpc: '2.0',
+        id: rpcId,
+        result: { outcome: { outcome: 'selected', optionId } },
+      });
+      return;
+    }
+
+    const requestId = `perm_${crypto.randomBytes(6).toString('hex')}`;
+    const event: PermissionRequestEvent = {
+      requestId,
+      roomKey,
+      sessionId,
+      agentId: this.profile.id,
+      toolName: decision.toolName,
+      title: decision.title,
+      description: decision.description,
+      command: decision.command,
+      targetPath: decision.targetPath,
+      options:
+        options.length > 0
+          ? options
+          : [
+              { optionId: 'allow_once', name: '仅本次允许', kind: 'allow_once' },
+              { optionId: 'allow_always', name: '本会话允许', kind: 'allow_always' },
+              { optionId: 'reject_once', name: '拒绝', kind: 'reject_once' },
+            ],
+      createdAt: new Date().toISOString(),
+    };
+
+    const timer = setTimeout(() => {
+      const pending = this.pendingPermissions.get(requestId);
+      if (!pending) return;
+      this.pendingPermissions.delete(requestId);
+      pending.resolveRpc({ outcome: { outcome: 'cancelled' } });
+      this.onPermissionResolved(roomKey, requestId, 'timeout');
+    }, 120_000);
+
+    this.pendingPermissions.set(requestId, {
+      request: event,
+      rpcId,
+      resolveRpc: (result) => {
+        this.writeJsonRpc({ jsonrpc: '2.0', id: rpcId, result });
+      },
+      timer,
+    });
+
+    this.onPermissionRequest(event);
+  }
+
+  resolvePermission(requestId: string, body: PermissionResolveRequest): boolean {
+    const pending = this.pendingPermissions.get(requestId);
+    if (!pending) return false;
+    this.pendingPermissions.delete(requestId);
+    clearTimeout(pending.timer);
+
+    if (body.decision === 'reject') {
+      const rejectId =
+        body.optionId ||
+        this.pickOptionId(pending.request.options, ['reject_once', 'reject_always']);
+      pending.resolveRpc({ outcome: { outcome: 'selected', optionId: rejectId } });
+    } else {
+      const allowId =
+        body.optionId ||
+        this.pickOptionId(
+          pending.request.options,
+          body.decision === 'allow_always'
+            ? ['allow_always', 'allow_once']
+            : ['allow_once', 'allow_always'],
+        );
+      pending.resolveRpc({ outcome: { outcome: 'selected', optionId: allowId } });
+    }
+
+    this.onPermissionResolved(pending.request.roomKey, requestId, body.decision);
+    return true;
+  }
+
+  private writeJsonRpc(payload: Record<string, unknown>): void {
+    if (!this.child || this.child.killed || !this.child.stdin.writable) return;
+    this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+  }
+
+  private sendRequest(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs = 180_000,
+  ): Promise<unknown> {
+    if (!this.child || this.child.killed) {
+      return Promise.reject(new Error(`ACP agent ${this.profile.id} is not running`));
+    }
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingRpcs.delete(id);
+        reject(new Error(`ACP request timeout (${timeoutMs}ms): ${method}`));
+      }, timeoutMs);
+      this.pendingRpcs.set(id, { resolve, reject, timer, method });
+      this.writeJsonRpc({ jsonrpc: '2.0', id, method, params });
+    });
+  }
+
+  /**
+   * Builds ACP `mcpServers` array:
+   * - If the agent advertises `mcpCapabilities.http: true`, passes Streamable HTTP directly.
+   * - Otherwise passes our local `mcp-stdio-bridge.js` stdio adapter pointing at `/mcp`!
+   */
+  private buildMcpServers(): Array<Record<string, unknown>> {
+    const url = this.getMcpUrl();
+    if (this.capabilities.httpMcp) {
+      return [{ type: 'http', name: 'open-board', url, headers: [] }];
+    }
+    const bridgeScript = path.join(__dirname, 'mcp-stdio-bridge.js');
+    return [
+      {
+        name: 'open-board',
+        command: process.execPath,
+        args: [bridgeScript, url],
+        env: [{ name: 'OPEN_BOARD_MCP_URL', value: url }],
+      },
+    ];
+  }
+
+  async listSessions(): Promise<AcpListedSession[]> {
+    await this.ensureStarted();
+    if (!this.capabilities.listSessions) return [];
+    try {
+      const res = (await this.sendRequest('session/list', {}, 15_000)) as {
+        sessions?: Array<{
+          sessionId?: string;
+          cwd?: string;
+          title?: string;
+          updatedAt?: string;
+        }>;
+      };
+      if (!Array.isArray(res?.sessions)) return [];
+      return res.sessions
+        .filter((s) => typeof s?.sessionId === 'string' && s.sessionId.trim())
+        .map((s) => ({
+          sessionId: String(s.sessionId),
+          cwd: typeof s.cwd === 'string' && s.cwd.trim() ? s.cwd.trim() : this.profile.defaultCwd || process.cwd(),
+          title: typeof s.title === 'string' && s.title.trim() ? s.title.trim() : '未命名会话',
+          updatedAt:
+            typeof s.updatedAt === 'string' && s.updatedAt.trim()
+              ? s.updatedAt
+              : new Date().toISOString(),
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  private recordSessionMetadata(
+    sessionId: string,
+    res: {
+      configOptions?: AcpConfigOption[];
+      modes?: { currentModeId?: string; availableModes?: Array<{ id: string; name?: string }> };
+    },
+  ): void {
+    if (Array.isArray(res?.configOptions)) {
+      this.sessionConfigs.set(sessionId, res.configOptions);
+    }
+    if (res?.modes) {
+      this.sessionModes.set(sessionId, res.modes);
+    }
+  }
+
+  private async trySyncNativeMode(sessionId: string, mode: PermissionMode): Promise<void> {
+    const modeInfo = this.sessionModes.get(sessionId);
+    const available = modeInfo?.availableModes ?? [];
+    if (available.length > 0) {
+      const target = available.find((m) => {
+        const s = `${m.id} ${m.name ?? ''}`.toLowerCase();
+        if (mode === 'auto') {
+          return s.includes('auto') || s.includes('bypass') || s.includes('accept') || s.includes('yolo');
+        }
+        return s.includes('ask') || s.includes('default') || s.includes('plan') || s.includes('manual');
+      });
+      if (target && target.id !== modeInfo?.currentModeId) {
+        try {
+          await this.sendRequest('session/set_mode', { sessionId, modeId: target.id }, 8_000);
+          this.sessionModes.set(sessionId, { ...modeInfo, currentModeId: target.id });
+        } catch {
+          // Non-fatal: our permission evaluator enforces mode regardless
+        }
+      }
+    }
+  }
+
+  async createSession(params: {
+    cwd: string;
+    permissionMode?: PermissionMode;
+    systemPromptAppend?: string;
+  }): Promise<string> {
+    await this.ensureStarted();
+    const payload: Record<string, unknown> = {
+      cwd: params.cwd,
+      mcpServers: this.buildMcpServers(),
+    };
+    if (this.capabilities.systemPromptAppend && params.systemPromptAppend) {
+      payload._meta = {
+        antigravity: {
+          systemPrompt: { append: params.systemPromptAppend },
+        },
+      };
+    }
+
+    const res = (await this.sendRequest('session/new', payload, 30_000)) as {
+      sessionId?: string;
+      configOptions?: AcpConfigOption[];
+      modes?: { currentModeId?: string; availableModes?: Array<{ id: string; name?: string }> };
+    };
+    if (!res?.sessionId) {
+      throw new Error(`ACP ${this.profile.id} session/new returned no sessionId`);
+    }
+    this.loadedSessions.add(res.sessionId);
+    this.recordSessionMetadata(res.sessionId, res);
+    if (params.permissionMode) {
+      await this.trySyncNativeMode(res.sessionId, params.permissionMode);
+    }
+    return res.sessionId;
+  }
+
+  /**
+   * Loads an existing session via ACP `session/load` and collects any replayed chat history.
+   */
+  async loadSessionWithHistory(params: {
+    sessionId: string;
+    cwd: string;
+    permissionMode?: PermissionMode;
+  }): Promise<ChatMessage[]> {
+    await this.ensureStarted();
+    if (!this.capabilities.loadSession) {
+      return [];
+    }
+
+    const collector: SessionReplayCollector = {
+      messages: [],
+      activeRole: null,
+      activeText: '',
+    };
+    this.replayCollectors.set(params.sessionId, collector);
+    try {
+      const res = (await this.sendRequest(
+        'session/load',
+        {
+          sessionId: params.sessionId,
+          cwd: params.cwd,
+          mcpServers: this.buildMcpServers(),
+        },
+        30_000,
+      )) as {
+        configOptions?: AcpConfigOption[];
+        modes?: { currentModeId?: string; availableModes?: Array<{ id: string; name?: string }> };
+      };
+      this.loadedSessions.add(params.sessionId);
+      this.recordSessionMetadata(params.sessionId, res);
+      if (params.permissionMode) {
+        await this.trySyncNativeMode(params.sessionId, params.permissionMode);
+      }
+    } catch {
+      // Fallback: leave history empty and let ensureSession resume/new on next turn
+    } finally {
+      this.replayCollectors.delete(params.sessionId);
+    }
+
+    if (collector.activeRole && collector.activeText.trim()) {
+      collector.messages.push({
+        id: `hist_${crypto.randomBytes(4).toString('hex')}`,
+        role: collector.activeRole,
+        text: collector.activeText,
+        createdAt: new Date().toISOString(),
+      });
+    }
+    return collector.messages;
+  }
+
+  async ensureSession(params: {
+    existingSessionId: string | null;
+    cwd: string;
+    permissionMode: PermissionMode;
+    systemPromptAppend?: string;
+  }): Promise<string> {
+    await this.ensureStarted();
+    const { existingSessionId, cwd, permissionMode, systemPromptAppend } = params;
+
+    if (existingSessionId && this.loadedSessions.has(existingSessionId)) {
+      return existingSessionId;
+    }
+
+    if (existingSessionId) {
+      if (this.capabilities.resumeSession) {
+        try {
+          const res = (await this.sendRequest(
+            'session/resume',
+            {
+              sessionId: existingSessionId,
+              cwd,
+              mcpServers: this.buildMcpServers(),
+            },
+            25_000,
+          )) as {
+            configOptions?: AcpConfigOption[];
+            modes?: { currentModeId?: string; availableModes?: Array<{ id: string; name?: string }> };
+          };
+          this.loadedSessions.add(existingSessionId);
+          this.recordSessionMetadata(existingSessionId, res);
+          await this.trySyncNativeMode(existingSessionId, permissionMode);
+          return existingSessionId;
+        } catch {
+          // Try session/load before falling back to session/new
+        }
+      }
+      if (this.capabilities.loadSession) {
+        try {
+          await this.loadSessionWithHistory({ sessionId: existingSessionId, cwd, permissionMode });
+          if (this.loadedSessions.has(existingSessionId)) {
+            return existingSessionId;
+          }
+        } catch {
+          // Fallback to creating fresh session
+        }
+      }
+    }
+
+    return await this.createSession({ cwd, permissionMode, systemPromptAppend });
+  }
+
+  private async switchToFastModel(
+    sessionId: string,
+  ): Promise<Array<{ configId: string; value: string }>> {
+    const opts = this.sessionConfigs.get(sessionId) ?? [];
+    const restoreList: Array<{ configId: string; value: string }> = [];
+
+    const modelOpt = opts.find((o) => o.id === 'model');
+    if (modelOpt?.options && modelOpt.currentValue) {
+      const fastChoice = modelOpt.options.find((c) => {
+        const v = `${c.value} ${c.name ?? ''}`.toLowerCase();
+        return v.includes('helium') || v.includes('flash') || v.includes('haiku') || v.includes('mini');
+      });
+      if (fastChoice && fastChoice.value !== modelOpt.currentValue) {
+        try {
+          await this.sendRequest(
+            'session/set_config_option',
+            { sessionId, configId: 'model', value: fastChoice.value },
+            8_000,
+          );
+          restoreList.push({ configId: 'model', value: modelOpt.currentValue });
+        } catch {
+          // non-fatal
+        }
+      }
+    }
+
+    const effortOpt = opts.find((o) =>
+      ['effort', 'reasoning_effort', 'thinking_level', 'thinking'].includes(o.id.toLowerCase()),
+    );
+    if (effortOpt?.options && effortOpt.currentValue) {
+      const lowChoice = effortOpt.options.find((c) => {
+        const v = `${c.value} ${c.name ?? ''}`.toLowerCase();
+        return v === 'low' || v.includes('low') || v === 'minimal';
+      });
+      if (lowChoice && lowChoice.value !== effortOpt.currentValue) {
+        try {
+          await this.sendRequest(
+            'session/set_config_option',
+            { sessionId, configId: effortOpt.id, value: lowChoice.value },
+            8_000,
+          );
+          restoreList.push({ configId: effortOpt.id, value: effortOpt.currentValue });
+        } catch {
+          // non-fatal
+        }
+      }
+    }
+
+    return restoreList;
+  }
+
+  private async restoreModelConfigs(
+    sessionId: string,
+    restoreList: Array<{ configId: string; value: string }>,
+  ): Promise<void> {
+    for (const item of restoreList) {
+      try {
+        await this.sendRequest(
+          'session/set_config_option',
+          { sessionId, configId: item.configId, value: item.value },
+          8_000,
+        );
+      } catch {
+        // non-fatal
+      }
+    }
+  }
+
+  async runPrompt(options: {
+    sessionId: string;
+    roomKey: string;
+    turnId: string;
+    blocks: AcpContentBlock[];
+    fastLowEffort?: boolean;
+    silent?: boolean;
+    handlers?: AcpTurnHandlers;
+  }): Promise<AcpPromptResult> {
+    await this.ensureStarted();
+    const { sessionId, roomKey, turnId, blocks, fastLowEffort, silent, handlers } = options;
+
+    this.busyRooms.add(roomKey);
+    const turnState: ActiveTurnState = {
+      turnId,
+      sessionId,
+      text: '',
+      handlers: handlers ?? {},
+      silent: Boolean(silent),
+    };
+    this.activeTurns.set(sessionId, turnState);
+
+    let restoreList: Array<{ configId: string; value: string }> = [];
+    try {
+      if (fastLowEffort) {
+        restoreList = await this.switchToFastModel(sessionId);
+      }
+
+      // Filter unsupported media blocks cleanly for agents without image/audio support
+      const safeBlocks = blocks.filter((b) => {
+        if (b.type === 'image' && !this.capabilities.imagePrompt) return false;
+        if (b.type === 'audio' && !this.capabilities.audioPrompt) return false;
+        return true;
+      });
+      const promptBlocks =
+        safeBlocks.length > 0 ? safeBlocks : [{ type: 'text' as const, text: '请继续。' }];
+
+      const res = (await this.sendRequest(
+        'session/prompt',
+        { sessionId, prompt: promptBlocks },
+        300_000,
+      )) as { stopReason?: string };
+
+      return {
+        stopReason: res?.stopReason ?? 'end_turn',
+        text: turnState.text,
+      };
+    } finally {
+      this.activeTurns.delete(sessionId);
+      this.busyRooms.delete(roomKey);
+      if (restoreList.length > 0) {
+        await this.restoreModelConfigs(sessionId, restoreList);
+      }
+    }
+  }
+
+  async cancelSession(sessionId: string): Promise<void> {
+    if (!this.isConnected()) return;
+    try {
+      this.writeJsonRpc({
+        jsonrpc: '2.0',
+        method: 'session/cancel',
+        params: { sessionId },
+      });
+    } catch {
+      // ignore cancel errors
+    }
+  }
+
+  async close(): Promise<void> {
+    const child = this.child;
+    this.child = null;
+    if (child && !child.killed) {
+      child.kill('SIGTERM');
+    }
+  }
+}
+
+export class AcpRuntime {
+  private readonly connections = new Map<string, AcpClientConnection>();
+  private readonly getMcpUrl: () => string;
+  private readonly getPermissionHooks: () => Array<
+    (input: PermissionHookInput) => PermissionHookResult | null
+  >;
+  private readonly onPermissionRequest: (event: PermissionRequestEvent) => void;
+  private readonly onPermissionResolved: (
+    roomKey: string,
+    requestId: string,
+    decision: string,
+  ) => void;
+
+  constructor(options: {
+    profiles: AcpAgentProfile[];
+    getMcpUrl: () => string;
+    getPermissionHooks: () => Array<(input: PermissionHookInput) => PermissionHookResult | null>;
+    onPermissionRequest: (event: PermissionRequestEvent) => void;
+    onPermissionResolved: (roomKey: string, requestId: string, decision: string) => void;
+  }) {
+    this.getMcpUrl = options.getMcpUrl;
+    this.getPermissionHooks = options.getPermissionHooks;
+    this.onPermissionRequest = options.onPermissionRequest;
+    this.onPermissionResolved = options.onPermissionResolved;
+
+    for (const profile of options.profiles) {
+      this.registerProfile(profile);
+    }
+  }
+
+  registerProfile(profile: AcpAgentProfile): void {
+    this.connections.set(
+      profile.id,
+      new AcpClientConnection({
+        profile,
+        getMcpUrl: this.getMcpUrl,
+        getPermissionHooks: this.getPermissionHooks,
+        onPermissionRequest: this.onPermissionRequest,
+        onPermissionResolved: this.onPermissionResolved,
+      }),
+    );
+  }
+
+  listProfiles(): AcpAgentProfile[] {
+    return Array.from(this.connections.values()).map((c) => c.getSnapshot());
+  }
+
+  getDefaultAgentId(preferred?: string | null): string {
+    if (preferred && this.connections.has(preferred)) {
+      const conn = this.connections.get(preferred)!;
+      if (conn.profile.installed) return preferred;
+    }
+    for (const conn of this.connections.values()) {
+      if (conn.profile.installed) return conn.profile.id;
+    }
+    return this.connections.keys().next().value ?? 'agy';
+  }
+
+  getConnection(agentId: string): AcpClientConnection {
+    const conn = this.connections.get(agentId);
+    if (!conn) {
+      throw new Error(`未找到 ACP 客户端：${agentId}`);
+    }
+    return conn;
+  }
+
+  resolvePermission(requestId: string, body: PermissionResolveRequest): boolean {
+    for (const conn of this.connections.values()) {
+      if (conn.resolvePermission(requestId, body)) return true;
+    }
+    return false;
+  }
+
+  async closeAll(): Promise<void> {
+    await Promise.all(Array.from(this.connections.values()).map((c) => c.close()));
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "@open-board/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "start": "node dist/src/cli.js",
+    "test": "tsc && node --test dist/tests/*.test.js"
+  },
+  "dependencies": {
+    "@open-board/core": "workspace:*",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "@types/ws": "^8.18.0",
+    "typescript": "^5.9.3"
+  }
+}
