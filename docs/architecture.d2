@@ -1,0 +1,49 @@
+direction: down
+
+web: "@open-board/web" {
+  label.near: top-left
+
+  canvas: "Spatial Canvas (HeroUI v3)\nTwo-Phase Native Zoom\n320px Mobile to Desktop"
+  widgets: "5 Core Primitives\nai-chat · card · file-preview\ninteractive-web · ink-group"
+  sdk: "Host SDK & Plugin Runtime\nwindow.__OPEN_BOARD_HOST__\nDynamic ESM + Layered CSS"
+}
+
+server: "@open-board/server" {
+  label.near: top-left
+
+  acp: "Multi-ACP Runtime\nsession/list · session/load\nauto / ask Permission Guard"
+  mcp: "Embedded MCP Server\nStreamable HTTP (/mcp)\n+ auto stdio bridge"
+  store: "Board Store & File Browser\nBoards · Layouts · Read-Only CWD"
+  plugin_host: "Dynamic PluginHost\nManifest Discovery\nESM Loader & Asset Proxy"
+
+  mcp -> store: "board_* tools"
+}
+
+agents: "ACP Clients" {
+  label.near: bottom-left
+
+  agy: "Antigravity\n(agy acp)"
+  hermes: "Hermes Agent\n(hermes-acp)"
+  custom: "Other ACP Agents\n(Claude · Codex · OpenCode)"
+}
+
+ext: "External Plugins (Optional)" {
+  label.near: bottom-left
+
+  manifest: "open-board-plugin.json\nManifest & Config Schema"
+  p_server: "Server ESM\nRoutes · MCP · Storage · Hooks"
+  p_web: "Web ESM + Layered CSS\nReuses Host React & HeroUI"
+
+  manifest -> p_server
+  manifest -> p_web
+}
+
+web.canvas <-> server.acp: "REST + WebSocket"
+web.widgets <-> server.store: "Board & Files"
+web.sdk <-> server.plugin_host: "Plugin ESM & CSS"
+
+server.acp <-> agents: "ACP stdio"
+server.mcp <-> agents.agy: "HTTP /mcp"
+server.mcp <-> agents.hermes: "stdio bridge"
+
+server.plugin_host -> ext.manifest: "Runtime import()"

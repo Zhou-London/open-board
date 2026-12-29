@@ -64,37 +64,14 @@
 
 ## Architecture
 
-```mermaid
-flowchart LR
-  subgraph Clients["Any ACP-Compatible Agent"]
-    AGY["Antigravity (agy acp)"]
-    HERMES["Hermes (hermes-acp)"]
-    OTHER["Custom ACP Agents"]
-  end
-
-  subgraph Host["Open Board Host (pnpm Monorepo)"]
-    SRV["@open-board/server\nMulti-ACP Runtime · Permission Guard\nStreamable HTTP /mcp + stdio Bridge\nWorkspace File Browser · PluginHost"]
-    WEB["@open-board/web\nHeroUI v3 · 5 Spatial Primitives\nTwo-Phase Native Zoom · Host SDK"]
-    CORE["@open-board/core\nShared Board, Widget & Plugin Contracts"]
-  end
-
-  subgraph Ext["Optional External Plugins (Loaded at Runtime)"]
-    MANIFEST["open-board-plugin.json"]
-    P_SRV["Server ESM\nRoutes · MCP · Storage · Hooks"]
-    P_WEB["Web ESM + Layered CSS\nReuses Host React & HeroUI"]
-  end
-
-  AGY <-->|"ACP stdio + HTTP MCP"| SRV
-  HERMES <-->|"ACP stdio + mcp-stdio-bridge"| SRV
-  OTHER <-->|"ACP stdio"| SRV
-  SRV <-->|"REST + WebSocket"| WEB
-  CORE -.-> SRV
-  CORE -.-> WEB
-  SRV -.->|"Dynamic import() + Asset Proxy"| MANIFEST
-  MANIFEST --> P_SRV
-  MANIFEST --> P_WEB
-  P_WEB -.->|"window.__OPEN_BOARD_HOST__"| WEB
-```
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/architecture-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./docs/architecture-light.png" />
+    <img alt="Open Board Architecture Diagram" src="./docs/architecture-light.png" width="100%" />
+  </picture>
+  <p><sub>Rendered with <a href="https://d2lang.com">D2</a> (Flagship Terrastruct Light &amp; Dark) from <a href="./docs/architecture.d2"><code>docs/architecture.d2</code></a>.</sub></p>
+</div>
 
 ### Workspace Layout
 
