@@ -1,49 +1,84 @@
 direction: down
 
-web: "@open-board/web" {
-  label.near: top-left
-
-  canvas: "Spatial Canvas (HeroUI v3)\nTwo-Phase Native Zoom\n320px Mobile to Desktop"
-  widgets: "5 Core Primitives\nai-chat · card · file-preview\ninteractive-web · ink-group"
-  sdk: "Host SDK & Plugin Runtime\nwindow.__OPEN_BOARD_HOST__\nDynamic ESM + Layered CSS"
+vars: {
+  d2-config: {
+    pad: 32
+    layout-engine: elk
+  }
 }
 
-server: "@open-board/server" {
-  label.near: top-left
+classes: {
+  box: {
+    style: {
+      border-radius: 10
+      font-size: 16
+    }
+  }
+  top_group: {
+    label.near: outside-top-left
+    style: {
+      border-radius: 14
+      font-size: 18
+    }
+  }
+  mid_group: {
+    label.near: top-left
+    style: {
+      border-radius: 14
+      font-size: 18
+    }
+  }
+  bottom_group: {
+    label.near: outside-bottom-left
+    style: {
+      border-radius: 14
+      font-size: 18
+    }
+  }
+  edge: {
+    style: {
+      font-size: 14
+    }
+  }
+}
 
-  acp: "Multi-ACP Runtime\nsession/list · session/load\nauto / ask Permission Guard"
-  mcp: "Embedded MCP Server\nStreamable HTTP (/mcp)\n+ auto stdio bridge"
-  store: "Board Store & File Browser\nBoards · Layouts · Read-Only CWD"
-  plugin_host: "Dynamic PluginHost\nManifest Discovery\nESM Loader & Asset Proxy"
+web: "Web UI · @open-board/web" {
+  class: top_group
 
-  mcp -> store: "board_* tools"
+  canvas: "Spatial Canvas\nHeroUI v3 · Native Zoom" { class: box }
+  widgets: "5 Core Widgets\nChat · Card · Code · Web · Ink" { class: box }
+  sdk: "Host SDK\nDynamic ESM & CSS" { class: box }
+}
+
+server: "Host Server" {
+  class: mid_group
+
+  acp: "ACP Runtime\nSessions · Permissions" { class: box }
+  mcp: "MCP & Board Store\n/mcp · Read-Only CWD" { class: box }
+  plugins: "PluginHost\nLoader · Asset Proxy" { class: box }
 }
 
 agents: "ACP Clients" {
-  label.near: bottom-left
+  class: bottom_group
 
-  agy: "Antigravity\n(agy acp)"
-  hermes: "Hermes Agent\n(hermes-acp)"
-  custom: "Other ACP Agents\n(Claude · Codex · OpenCode)"
+  agy: "Antigravity\nagy acp" { class: box }
+  hermes: "Hermes\nhermes-acp" { class: box }
+  other: "Custom\nAny ACP CLI" { class: box }
 }
 
-ext: "External Plugins (Optional)" {
-  label.near: bottom-left
+ext: "External Plugins" {
+  class: bottom_group
 
-  manifest: "open-board-plugin.json\nManifest & Config Schema"
-  p_server: "Server ESM\nRoutes · MCP · Storage · Hooks"
-  p_web: "Web ESM + Layered CSS\nReuses Host React & HeroUI"
+  manifest: "open-board-plugin.json" { class: box }
+  bundles: "Server + Web ESM\nReuses Host React" { class: box }
 
-  manifest -> p_server
-  manifest -> p_web
+  manifest -> bundles { class: edge }
 }
 
-web.canvas <-> server.acp: "REST + WebSocket"
-web.widgets <-> server.store: "Board & Files"
-web.sdk <-> server.plugin_host: "Plugin ESM & CSS"
+web.canvas <-> server.acp: "REST / WS" { class: edge }
+web.widgets <-> server.mcp: "Boards & Files" { class: edge }
+web.sdk <-> server.plugins: "Plugin Assets" { class: edge }
 
-server.acp <-> agents: "ACP stdio"
-server.mcp <-> agents.agy: "HTTP /mcp"
-server.mcp <-> agents.hermes: "stdio bridge"
-
-server.plugin_host -> ext.manifest: "Runtime import()"
+server.acp <-> agents: "ACP stdio" { class: edge }
+server.mcp <-> agents: "HTTP / stdio MCP" { class: edge }
+server.plugins -> ext.manifest: "Runtime import()" { class: edge }
