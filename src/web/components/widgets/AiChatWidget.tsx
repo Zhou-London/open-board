@@ -68,7 +68,7 @@ export function AiChatWidget({
   const [isRecording, setIsRecording] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
 
-  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -85,7 +85,9 @@ export function AiChatWidget({
   }, [inputText]);
 
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
   }, [messages.length, messages[messages.length - 1]?.text]);
 
   useEffect(() => {
@@ -215,7 +217,7 @@ export function AiChatWidget({
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      <ScrollShadow className="flex-1 min-h-0 p-4 md:p-5 select-text">
+      <ScrollShadow ref={scrollContainerRef} className="flex-1 min-h-0 p-4 md:p-5 select-text">
         <div className="studio-reading-measure flex flex-col gap-5">
           {messages.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-4 text-center py-8">
@@ -324,7 +326,6 @@ export function AiChatWidget({
               );
             })
           )}
-          <div ref={scrollEndRef} />
         </div>
       </ScrollShadow>
 

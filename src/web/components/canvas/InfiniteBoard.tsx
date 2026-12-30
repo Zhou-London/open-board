@@ -676,7 +676,7 @@ export function InfiniteBoard({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      className={`relative flex-1 min-h-0 overflow-hidden studio-board-surface select-none touch-none ${cursorClass}`}
+      className={`relative flex-1 min-h-0 overflow-clip studio-board-surface select-none touch-none ${cursorClass}`}
     >
       <div
         data-board-viewport="true"

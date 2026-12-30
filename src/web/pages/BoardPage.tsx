@@ -1817,7 +1817,7 @@ export function BoardPage({
           </Alert.Content>
         </Alert>
       ) : board ? (
-        <div className="flex-1 min-h-0 flex flex-col relative overflow-hidden">
+        <div className="flex-1 min-h-0 flex flex-col relative overflow-clip">
           {isDesktop ? (
             <InfiniteBoard
               boardKey={board.boardId}
