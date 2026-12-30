@@ -42,12 +42,18 @@ classes: {
   }
 }
 
-web: "Web" {
+app: "Custom App" {
   class: top_group
+
+  ui: "App UI" { class: box }
+  extension: "Extension" { class: box }
+}
+
+web: "Web" {
+  class: mid_group
 
   canvas: "Canvas" { class: box }
   widgets: "Widgets" { class: box }
-  sdk: "Host SDK" { class: box }
 }
 
 server: "Server" {
@@ -55,7 +61,7 @@ server: "Server" {
 
   acp: "ACP Runtime" { class: box }
   mcp: "MCP & Store" { class: box }
-  plugins: "PluginHost" { class: box }
+  registry: "Hooks" { class: box }
 }
 
 agents: "ACP Clients" {
@@ -66,19 +72,11 @@ agents: "ACP Clients" {
   other: "Custom ACP" { class: box }
 }
 
-ext: "External Plugins" {
-  class: bottom_group
-
-  manifest: "Manifest" { class: box }
-  bundle: "Plugin Bundle" { class: box }
-
-  manifest -> bundle { class: edge }
-}
+app.ui -> web: "open-board/web" { class: edge }
+app.extension -> server.registry: "open-board/server" { class: edge }
 
 web.canvas <-> server.acp: "WebSocket" { class: edge }
 web.widgets <-> server.mcp: "Board State" { class: edge }
-web.sdk <-> server.plugins: "ESM Assets" { class: edge }
 
 server.acp <-> agents: "ACP" { class: edge }
 server.mcp <-> agents: "MCP" { class: edge }
-server.plugins -> ext.manifest: "import()" { class: edge }

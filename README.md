@@ -23,14 +23,14 @@
 <p>
   <img alt="Tailwind CSS v4" src="https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" />
   <img alt="Node.js" src="https://img.shields.io/badge/Node.js-22%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white" />
-  <img alt="pnpm Workspace" src="https://img.shields.io/badge/pnpm-Monorepo-F69220?style=flat-square&logo=pnpm&logoColor=white" />
+  <img alt="Composable Library" src="https://img.shields.io/badge/Package-Composable_ESM-10B981?style=flat-square" />
   <img alt="Apple Pencil" src="https://img.shields.io/badge/Canvas-Apple_Pencil_Ready-EC4899?style=flat-square" />
-  <img alt="Plugins" src="https://img.shields.io/badge/Plugins-Dynamic_External_ESM-10B981?style=flat-square" />
+  <img alt="pnpm" src="https://img.shields.io/badge/pnpm-10%2B-F69220?style=flat-square&logo=pnpm&logoColor=white" />
 </p>
 
 <p>
   <strong>Break AI agents out of a linear chat box.</strong><br/>
-  Open Board connects to any <a href="https://agentclientprotocol.com">ACP-compatible</a> coding or general agent and turns every session into a live spatial whiteboard — with Markdown/LaTeX cards, syntax-highlighted code previews, sandboxed interactive web labs, freehand Apple Pencil sketching, and a zero-coupling external plugin runtime.
+  Open Board connects to any <a href="https://agentclientprotocol.com">ACP-compatible</a> coding or general agent and turns every session into a live spatial whiteboard — with Markdown/LaTeX cards, syntax-highlighted code previews, sandboxed interactive web labs, freehand Apple Pencil sketching, and a clean library API for building standalone domain apps on top.
 </p>
 
 <p>
@@ -38,7 +38,7 @@
   <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick Start</a> &nbsp;·&nbsp;
   <a href="#mcp-tools">MCP Tools</a> &nbsp;·&nbsp;
-  <a href="#external-plugin-system">External Plugins</a>
+  <a href="#composing-custom-apps">Composing Custom Apps</a>
 </p>
 
 </div>
@@ -55,7 +55,7 @@
 | **Streamable HTTP MCP + stdio Bridge** | Hosts an embedded `/mcp` server so agents directly manipulate the board. Automatically attaches `mcp-stdio-bridge.js` for ACP clients that only support stdio MCP transports. |
 | **Dual Permission Modes** | Switch per-session anytime between **`auto`** (auto-approves regular actions while guarding catastrophic shell commands) and **`ask`** (auto-allows board MCP & workspace reads, prompts an interactive modal for edits/shell). |
 | **Desktop, iPad & Mobile-First UI** | Built strictly on HeroUI v3 semantic tokens (Light & Dark), self-hosted sliced CJK typography (Noto Sans SC / LXGW WenKai), wheel-to-zoom, double-click fullscreen, widget collapse, and a single-bar top Popover switcher at `320px`. |
-| **Dynamic External Plugins** | Pure host platform with zero domain lock-in. Register any local directory containing `open-board-plugin.json` (or `.ops/board-plugin/open-board-plugin.json`) in Settings to hot-load backend routes, MCP tools, storage adapters, prompt hooks, and frontend ESM + layered CSS bundles. |
+| **Composable Library Architecture** | Run Open Board directly as a standalone ACP Agent UI, or import `open-board/server`, `open-board/core`, and `open-board/web` in your own standalone service to compose custom routes, MCP tools, storage adapters, widgets, and pages with zero runtime plugin boilerplate. |
 
 ---
 
@@ -65,19 +65,20 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/architecture-dark.png" />
     <source media="(prefers-color-scheme: light)" srcset="./docs/architecture-light.png" />
-    <img alt="Open Board Architecture Diagram" src="./docs/architecture-light.png" width="100%" />
+    <img alt="Open Board Architecture Diagram" src="./docs/architecture-light.png" width="540" />
   </picture>
   <p><sub>Rendered with <a href="https://d2lang.com">D2</a> (Flagship Terrastruct Light &amp; Dark) from <a href="./docs/architecture.d2"><code>docs/architecture.d2</code></a>.</sub></p>
 </div>
 
-### Workspace Layout
+### Package Layout
 
 ```text
 open-board/
-└── packages/
-    ├── core/     # @open-board/core — shared board state, widget types, ACP & plugin manifest contracts
-    ├── server/   # @open-board/server — HTTP/WS server, multi-ACP manager, /mcp + stdio bridge, PluginHost
-    └── web/      # @open-board/web — React 19 + HeroUI v3 + Tailwind v4 spatial UI & dynamic plugin loader
+├── src/
+│   ├── core/     # open-board/core & open-board/core/server — shared types & extension contracts
+│   ├── server/   # open-board/server — HTTP/WS server, multi-ACP manager, /mcp + stdio bridge
+│   └── web/      # open-board/web — React 19 + HeroUI v3 + Tailwind v4 spatial UI components
+└── tests/        # Server, MCP stdio bridge, multi-ACP runtime & extension integration tests
 ```
 
 ---
@@ -87,7 +88,7 @@ open-board/
 ### Prerequisites
 
 - **Node.js** `22+`
-- **pnpm** `10+` (workspace tested on `pnpm 12`)
+- **pnpm** `10+` (tested on `pnpm 12`)
 - At least one ACP-compatible agent installed locally (e.g. `agy`, `hermes-acp`, `claude-code-acp`, `opencode`)
 
 ### Install, Build & Run
@@ -100,7 +101,7 @@ pnpm install
 pnpm build
 pnpm test
 
-# Start Open Board on http://127.0.0.1:4450
+# Start standalone Open Board on http://127.0.0.1:4450
 pnpm start
 ```
 
@@ -111,21 +112,18 @@ pnpm start
 | `--host` | `OPEN_BOARD_HOST` | `127.0.0.1` | Bind address for HTTP/WebSocket/MCP server |
 | `--port` | `OPEN_BOARD_PORT` | `4450` | Listening port |
 | `--data-dir` | `OPEN_BOARD_DATA_DIR` | `~/.open-board` | Directory storing `config.json`, board index, and freeform boards |
-| `--plugin <dir>` | `OPEN_BOARD_PLUGIN_PATHS` | *(empty)* | Comma-separated external plugin directories to pre-register (disabled until enabled in Settings) |
-| — | `OPEN_BOARD_WEB_DIST` | `packages/web/dist` | Override static frontend build directory |
+| — | `OPEN_BOARD_WEB_DIST` | `dist/web` | Override static frontend build directory |
 
 ```bash
-# Example: custom data directory + pre-registered external plugin (disabled by default)
-OPEN_BOARD_DATA_DIR=./.local-data \
-OPEN_BOARD_PLUGIN_PATHS=/path/to/your-plugin \
-pnpm start
+# Example: custom data directory and port
+OPEN_BOARD_DATA_DIR=./.local-data OPEN_BOARD_PORT=4450 pnpm start
 ```
 
 ---
 
 ## MCP Tools
 
-Open Board exposes a concise built-in MCP control surface at `http://<host>:<port>/mcp` (and automatically bridges it via `packages/server/dist/src/mcp-stdio-bridge.js` when an ACP client does not advertise HTTP MCP support):
+Open Board exposes a concise built-in MCP control surface at `http://<host>:<port>/mcp` (and automatically bridges it via `dist/server/mcp-stdio-bridge.js` when an ACP client does not advertise HTTP MCP support):
 
 | Tool | Purpose |
 | :--- | :--- |
@@ -141,55 +139,83 @@ Open Board exposes a concise built-in MCP control surface at `http://<host>:<por
 
 ---
 
-## External Plugin System
+## Composing Custom Apps
 
-Open Board stays 100% domain-agnostic by loading external plugins dynamically from disk at runtime — no fork or host rebuild required.
-
-### 1. Manifest (`open-board-plugin.json`)
-
-Place `open-board-plugin.json` either in the plugin's root directory or under `.ops/board-plugin/open-board-plugin.json`:
+Instead of dynamic runtime plugins or microfrontend hacks, downstream domain apps install `open-board` as a standard package dependency and compose both backend and frontend directly in code.
 
 ```json
 {
-  "id": "my-domain-plugin",
-  "name": "My Domain Workspace",
-  "version": "0.1.0",
-  "description": "Adds custom widgets, routes, MCP tools, and prompt hooks to Open Board.",
-  "navLabel": "My Workspace",
-  "basePath": "/my-workspace",
-  "server": "./dist/server/index.js",
-  "web": "./dist/web/web.js",
-  "css": "./dist/web/web.css",
-  "configFields": [
-    {
-      "key": "workspaceRoot",
-      "label": "Workspace Directory",
-      "placeholder": "/path/to/workspace",
-      "type": "path",
-      "defaultFromSourceDir": true
-    }
-  ]
+  "dependencies": {
+    "open-board": "github:Zhou-London/open-board"
+  }
 }
 ```
 
-### 2. Runtime Integration
+### 1. Server Composition (`open-board/server`)
 
-- **Backend**: Export `createPlugin()` matching [`ServerBoardPlugin`](packages/core/src/plugin.ts) to validate configuration, register HTTP routes under `/api/plugins/<id>/*`, add custom MCP tools, map prefixed `boardId` storage adapters, and inject permission or prompt hooks.
-- **Frontend**: Build an ESM bundle exporting `{ id, routes }` that reads shared `React`, `ReactDOM`, `ReactRouterDOM`, `HeroUI`, `AppShell`, `BoardPage`, and `RichMarkdown` from `window.__OPEN_BOARD_HOST__` (zero duplicate React instances). Responsive Tailwind v4 utilities use breakpoint cascade layers (`utilities < bp-xs < bp-sm < bp-md < bp-lg < bp-xl`) to avoid stylesheet collisions.
-- **Safe Degraded Boot**: Invalid paths or misconfigured plugins never crash Open Board — they stay isolated with a clear inline error in **Settings → External Plugins** until fixed or toggled on.
+Pass one or more [`OpenBoardExtension`](src/core/extension.ts) objects into `startOpenBoardServer()` to mount domain routes, custom MCP tools, prefixed `boardId` storage adapters, prompt hooks, and permission hooks:
+
+```ts
+import { startOpenBoardServer, type OpenBoardExtension } from 'open-board/server';
+
+const myDomainExtension: OpenBoardExtension = {
+  id: 'my-domain',
+  setup(api) {
+    api.registerStorageAdapter({
+      prefix: 'app:',
+      async resolveBoardDir(boardId) {
+        return `/data/boards/${boardId.slice('app:'.length)}`;
+      },
+    });
+    api.registerMcpTool({
+      definition: { name: 'app_custom_action', description: '...', inputSchema: { type: 'object', properties: {} } },
+      handler: async () => ({ content: [{ type: 'text', text: 'ok' }] }),
+    });
+    api.registerRouteHandler(async (ctx) => {
+      if (ctx.method === 'GET' && ctx.pathname === '/api/app/summary') {
+        ctx.sendJson(200, { ok: true });
+        return true;
+      }
+      return false;
+    });
+  },
+};
+
+await startOpenBoardServer({
+  appName: 'my-domain-app',
+  port: 4460,
+  webDistDir: './dist/web',
+  extensions: [myDomainExtension],
+});
+```
+
+### 2. Frontend Composition (`open-board/web`)
+
+Import `open-board/web/styles.css` in your Tailwind v4 stylesheet and compose `AppShell`, `BoardPage`, `RichMarkdown`, `SketchWidget`, `SettingsProvider`, and `ThemeProvider` inside a single standard React 19 + HeroUI v3 + Vite build:
+
+```css
+/* src/web/globals.css */
+@import "open-board/web/styles.css";
+@source "../../node_modules/open-board/src/web";
+```
+
+```tsx
+import { AppShell, BoardPage, SettingsProvider, ThemeProvider } from 'open-board/web';
+import 'open-board/web/fonts';
+```
 
 ---
 
 ## Development
 
 ```bash
-# Typecheck all workspace packages
+# Typecheck server and web
 pnpm typecheck
 
-# Production build (core + server + web)
+# Production build (server + web)
 pnpm build
 
-# Run server, MCP bridge, ACP runtime & dynamic plugin integration tests
+# Run server, MCP stdio bridge, multi-ACP runtime & extension tests
 pnpm test
 ```
 
