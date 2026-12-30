@@ -74,11 +74,12 @@
 
 ```text
 open-board/
+├── prompts/      # External Markdown prompt templates (hot-reloaded & user-overridable)
 ├── src/
 │   ├── core/     # open-board/core & open-board/core/server — shared types & extension contracts
 │   ├── server/   # open-board/server — HTTP/WS server, multi-ACP manager, /mcp + stdio bridge
 │   └── web/      # open-board/web — React 19 + HeroUI v3 + Tailwind v4 spatial UI components
-└── tests/        # Server, MCP stdio bridge, multi-ACP runtime & extension integration tests
+└── tests/        # Server, MCP stdio bridge, multi-ACP runtime, prompt loader & extension tests
 ```
 
 ---
@@ -111,7 +112,8 @@ pnpm start
 | :--- | :--- | :--- | :--- |
 | `--host` | `OPEN_BOARD_HOST` | `127.0.0.1` | Bind address for HTTP/WebSocket/MCP server |
 | `--port` | `OPEN_BOARD_PORT` | `4450` | Listening port |
-| `--data-dir` | `OPEN_BOARD_DATA_DIR` | `~/.open-board` | Directory storing `config.json`, board index, and freeform boards |
+| `--data-dir` | `OPEN_BOARD_DATA_DIR` | `~/.open-board` | Directory storing `config.json`, board index, freeform boards, and optional `prompts/*.md` overrides |
+| `--prompts-dir` | `OPEN_BOARD_PROMPTS_DIR` | `<pkg>/prompts` | Override directory for external Markdown prompt templates (`system.md`, `pen-observe.md`, `generate-widget.md`; hot-reloaded on change) |
 | — | `OPEN_BOARD_WEB_DIST` | `dist/web` | Override static frontend build directory |
 
 ```bash

@@ -33,7 +33,15 @@ import { mergeAgentProfiles, resolveDataDir } from './config.js';
 import { listWorkspaceFiles, readWorkspaceFile } from './file-browser.js';
 import { OpenBoardMcpServer } from './mcp-server.js';
 import { ExtensionRegistry } from './extension-registry.js';
-import { buildBoardTurnPrompt, buildDefaultBoardSystemPrompt } from './prompts.js';
+import {
+  PromptLoader,
+  buildBoardTurnPrompt,
+  buildDefaultBoardSystemPrompt,
+  createOpenBoardPromptLoader,
+  formatBoardSummary,
+  renderPromptTemplate,
+  resolvePackagePromptsDir,
+} from './prompts.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -136,6 +144,15 @@ export {
   makeSessionBoardId,
   parseSessionBoardId,
 } from './board-store.js';
+export {
+  PromptLoader,
+  buildBoardTurnPrompt,
+  buildDefaultBoardSystemPrompt,
+  createOpenBoardPromptLoader,
+  formatBoardSummary,
+  renderPromptTemplate,
+  resolvePackagePromptsDir,
+};
 export type {
   BoardStorageAdapter,
   ExtensionRouteContext,
@@ -155,6 +172,7 @@ export interface StartOpenBoardServerOptions {
   host?: string;
   port?: number;
   webDistDir?: string;
+  promptsDir?: string;
   extensions?: OpenBoardExtension[];
 }
 
@@ -168,6 +186,7 @@ export interface OpenBoardServerHandle {
   acpRuntime: AcpRuntime;
   mcpServer: OpenBoardMcpServer;
   extensions: ExtensionRegistry;
+  promptLoader: PromptLoader;
   close: () => Promise<void>;
 }
 
@@ -179,6 +198,7 @@ export async function startOpenBoardServer(
   const host = options.host ?? process.env.OPEN_BOARD_HOST ?? '127.0.0.1';
   const configuredPort = options.port ?? Number(process.env.OPEN_BOARD_PORT || 4450);
   const webDistDir = options.webDistDir ? path.resolve(options.webDistDir) : resolveDefaultWebDistDir();
+  const promptLoader = createOpenBoardPromptLoader({ dataDir, promptsDir: options.promptsDir });
   const startedAt = Date.now();
 
   const store = new BoardStore(dataDir);
@@ -281,7 +301,7 @@ export async function startOpenBoardServer(
       ? await extensionRegistryRef.collectExtraPrompts({ board, intent: params.intent })
       : [];
     const combinedSystemAppend = [
-      buildDefaultBoardSystemPrompt(board),
+      buildDefaultBoardSystemPrompt(board, promptLoader),
       params.systemPromptAppend ?? '',
       ...extraExtensionPrompts,
     ]
@@ -347,6 +367,7 @@ export async function startOpenBoardServer(
         intent: params.intent,
         extraPluginPrompt: extraExtensionPrompts.join('\n\n') || null,
         includeSystemInstructions: firstPromptInSession && !conn.getSnapshot().capabilities?.systemPromptAppend,
+        promptLoader,
       });
 
     const blocks: AcpContentBlock[] = [{ type: 'text', text: promptText }];
@@ -1146,6 +1167,7 @@ export async function startOpenBoardServer(
     acpRuntime,
     mcpServer,
     extensions,
+    promptLoader,
     close,
   };
 }

@@ -1,4 +1,136 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { BoardIntentRequest, BoardState } from '../core/index.js';
+
+interface CachedTemplate {
+  filePath: string;
+  mtimeMs: number;
+  size: number;
+  content: string;
+}
+
+/**
+ * Single-pass `{{var}}` placeholder renderer.
+ * Values inserted from `vars` are never re-scanned, preventing template injection.
+ */
+export function renderPromptTemplate(
+  template: string,
+  vars: Record<string, string | number | undefined | null>,
+): string {
+  const rendered = template.replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (_match, key: string) => {
+    const val = vars[key];
+    return val === undefined || val === null ? '' : String(val);
+  });
+  return rendered.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * Walks up from a module URL to locate the nearest `<pkgRoot>/prompts` directory
+ * containing `sentinelFile` (works across `src/`, `dist/server/`, `dist-tests/`, and `node_modules/`).
+ */
+export function resolvePackagePromptsDir(
+  importMetaUrl: string,
+  sentinelFile = 'system.md',
+): string {
+  let current = path.dirname(fileURLToPath(importMetaUrl));
+  for (let depth = 0; depth < 6; depth += 1) {
+    const candidate = path.join(current, 'prompts');
+    if (fs.existsSync(path.join(candidate, sentinelFile))) {
+      return candidate;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  throw new Error(`Could not locate prompts directory containing "${sentinelFile}" from ${importMetaUrl}`);
+}
+
+/**
+ * Hot-reloading Markdown prompt template loader with layered override directories.
+ * Checks `overrideDirs` in order before falling back to `defaultDir`, caching reads by `(path, mtimeMs, size)`.
+ */
+export class PromptLoader {
+  readonly defaultDir: string;
+  readonly overrideDirs: string[];
+  private readonly cache = new Map<string, CachedTemplate>();
+
+  constructor(options: { defaultDir: string; overrideDirs?: Array<string | null | undefined> }) {
+    this.defaultDir = path.resolve(options.defaultDir);
+    this.overrideDirs = (options.overrideDirs ?? [])
+      .filter((dir): dir is string => typeof dir === 'string' && dir.trim().length > 0)
+      .map((dir) => path.resolve(dir));
+  }
+
+  private assertSafeFilename(filename: string): string {
+    const trimmed = filename.trim();
+    if (!trimmed || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) {
+      throw new Error(`Invalid prompt template filename: ${filename}`);
+    }
+    return trimmed;
+  }
+
+  resolveTemplatePath(filename: string): string {
+    const safeName = this.assertSafeFilename(filename);
+    for (const dir of this.overrideDirs) {
+      const candidate = path.join(dir, safeName);
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+    const fallback = path.join(this.defaultDir, safeName);
+    if (fs.existsSync(fallback)) {
+      return fallback;
+    }
+    throw new Error(
+      `Prompt template "${safeName}" not found in overrideDirs or defaultDir (${this.defaultDir})`,
+    );
+  }
+
+  load(filename: string): string {
+    const filePath = this.resolveTemplatePath(filename);
+    const stat = fs.statSync(filePath);
+    const cached = this.cache.get(filename);
+    if (
+      cached &&
+      cached.filePath === filePath &&
+      cached.mtimeMs === stat.mtimeMs &&
+      cached.size === stat.size
+    ) {
+      return cached.content;
+    }
+    const content = fs.readFileSync(filePath, 'utf-8');
+    this.cache.set(filename, {
+      filePath,
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      content,
+    });
+    return content;
+  }
+
+  render(filename: string, vars: Record<string, string | number | undefined | null> = {}): string {
+    return renderPromptTemplate(this.load(filename), vars);
+  }
+}
+
+const DEFAULT_OPEN_BOARD_PROMPTS_DIR = resolvePackagePromptsDir(import.meta.url, 'system.md');
+const defaultPromptLoader = new PromptLoader({ defaultDir: DEFAULT_OPEN_BOARD_PROMPTS_DIR });
+
+export function createOpenBoardPromptLoader(options?: {
+  dataDir?: string;
+  promptsDir?: string;
+}): PromptLoader {
+  const envDir = process.env.OPEN_BOARD_PROMPTS_DIR?.trim() || null;
+  const overrideDirs = [
+    options?.promptsDir ?? envDir,
+    options?.dataDir ? path.join(options.dataDir, 'prompts') : null,
+  ];
+  return new PromptLoader({
+    defaultDir: DEFAULT_OPEN_BOARD_PROMPTS_DIR,
+    overrideDirs,
+  });
+}
 
 export function formatBoardSummary(board: BoardState): string {
   const activeWidgets = board.widgets.filter((w) => !w.collapsed);
@@ -34,19 +166,17 @@ export function formatBoardSummary(board: BoardState): string {
 }
 
 /**
- * Concise, universal Open Board system prompt (zero external Skill files required).
- * Plugins can append their own domain-specific prompt instructions cleanly on top.
+ * Renders the universal Open Board system prompt from `prompts/system.md`
+ * (overridable via `promptsDir`, `OPEN_BOARD_PROMPTS_DIR`, or `<dataDir>/prompts/system.md`).
  */
-export function buildDefaultBoardSystemPrompt(board: BoardState): string {
-  return [
-    '你工作在「Open Board」二维空间白板中，可以通过本地 MCP 工具直接往白板上放置可交互组件，而不是把所有内容塞进聊天流：',
-    `- 当前白板 boardId: \`${board.boardId}\`${board.cwd ? `，工作目录 cwd: \`${board.cwd}\`` : ''}`,
-    '- `board_upsert_card`: 创建或更新 Markdown/LaTeX 卡片或批注便签（支持 GFM 表格、`$...$`/`$$...$$` 公式与 `> [!TIP]`/`> [!WARNING]` 提示块）。',
-    '- `board_render_web_widget`: 生成 100% 自包含单文件 HTML/JS 交互可视化或模拟器（严禁外链 CDN；直接复用注入的 HeroUI CSS 变量 `--surface`/`--surface-secondary`/`--foreground`/`--muted`/`--separator`/`--accent`/`--success`/`--warning`/`--danger`，并在窄屏 `@media (max-width: 560px)` 折叠为单列）。',
-    '- `board_open_file`: 把当前工作目录里的关键代码/文本文件（支持指定行区间与高亮行）直接贴成白板代码预览卡，方便边看源码边讨论。',
-    '- `board_get_state` / `board_focus_widget` / `board_remove_widget`: 查看白板组件状态、聚焦镜头或移除过时组件。',
-    '- 回复简洁清晰，重要结构化内容、对比表、代码文件或可视化优先放到白板组件中，聊天区做精炼导读。',
-  ].join('\n');
+export function buildDefaultBoardSystemPrompt(
+  board: BoardState,
+  loader: PromptLoader = defaultPromptLoader,
+): string {
+  return loader.render('system.md', {
+    boardId: board.boardId,
+    cwdClause: board.cwd ? `，工作目录 cwd: \`${board.cwd}\`` : '',
+  });
 }
 
 export function buildBoardTurnPrompt(params: {
@@ -54,12 +184,19 @@ export function buildBoardTurnPrompt(params: {
   intent: BoardIntentRequest;
   extraPluginPrompt?: string | null;
   includeSystemInstructions?: boolean;
+  promptLoader?: PromptLoader;
 }): string {
-  const { board, intent, extraPluginPrompt, includeSystemInstructions = true } = params;
+  const {
+    board,
+    intent,
+    extraPluginPrompt,
+    includeSystemInstructions = true,
+    promptLoader = defaultPromptLoader,
+  } = params;
   const sections: string[] = [];
 
   if (includeSystemInstructions) {
-    sections.push(buildDefaultBoardSystemPrompt(board));
+    sections.push(buildDefaultBoardSystemPrompt(board, promptLoader));
   }
 
   if (extraPluginPrompt && extraPluginPrompt.trim()) {
@@ -68,21 +205,18 @@ export function buildBoardTurnPrompt(params: {
 
   if (intent.intent === 'pen_idle_observe') {
     sections.push(
-      [
-        `[手绘观察] 用户刚刚在白板手绘组件 \`${intent.sketchWidgetId ?? 'ink'}\`（rev=${intent.sketchRevision ?? 0}）停笔。`,
-        '白板当前组件：',
-        formatBoardSummary(board),
-        '请结合附带图片判断笔迹含义：若只是随手涂鸦、停顿未画完或完全正确，仅回复 `[SILENT_OK]`；若发现明显错误或需要提醒，先用 `board_upsert_card`（`variant: "annotation"`，`anchorWidgetId` 指向该手绘）贴一张简短批注，再用 1–2 句话温和回应。',
-      ].join('\n'),
+      promptLoader.render('pen-observe.md', {
+        sketchWidgetId: intent.sketchWidgetId ?? 'ink',
+        sketchRevision: intent.sketchRevision ?? 0,
+        boardSummary: formatBoardSummary(board),
+      }),
     );
   } else if (intent.intent === 'generate_widget') {
     sections.push(
-      [
-        `[生成交互组件] 用户需求：${intent.widgetPrompt || intent.text || '请生成一个交互可视化组件'}`,
-        '当前白板组件：',
-        formatBoardSummary(board),
-        '请调用 `board_render_web_widget` 在白板上生成高质量自包含交互组件，并在聊天中简要说明玩法。',
-      ].join('\n'),
+      promptLoader.render('generate-widget.md', {
+        widgetPrompt: intent.widgetPrompt || intent.text || '请生成一个交互可视化组件',
+        boardSummary: formatBoardSummary(board),
+      }),
     );
   } else {
     const userText = (intent.text ?? '').trim();

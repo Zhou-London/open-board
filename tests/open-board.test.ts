@@ -9,6 +9,13 @@ import { evaluateBoardPermission } from '../src/server/acp-runtime.js';
 import { findNonOverlappingPosition, makeSessionBoardId } from '../src/server/board-store.js';
 import { listWorkspaceFiles, readWorkspaceFile } from '../src/server/file-browser.js';
 import { startOpenBoardServer } from '../src/server/index.js';
+import {
+  PromptLoader,
+  buildBoardTurnPrompt,
+  buildDefaultBoardSystemPrompt,
+  createOpenBoardPromptLoader,
+  renderPromptTemplate,
+} from '../src/server/prompts.js';
 
 async function mkTmpDir(prefix: string): Promise<string> {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -493,5 +500,68 @@ process.stdin.on('data', (chunk) => {
     await handle.close();
     await fs.rm(dataDir, { recursive: true, force: true });
     await fs.rm(projectA, { recursive: true, force: true });
+  }
+});
+
+test('External Markdown prompt loader supports default templates, live mtime hot-reload overrides, fallback on delete, and single-pass rendering', async () => {
+  const dataDir = await mkTmpDir('ob-prompts-data-');
+  const overrideDir = await mkTmpDir('ob-prompts-custom-');
+
+  try {
+    // Single-pass safety: value containing {{other}} must NOT be re-expanded
+    const safeRendered = renderPromptTemplate('A={{a}} B={{b}}', {
+      a: '{{b}}',
+      b: 'SECRET',
+    });
+    assert.equal(safeRendered, 'A={{b}} B=SECRET');
+
+    const loader = createOpenBoardPromptLoader({ dataDir, promptsDir: overrideDir });
+    const mockBoard: BoardState = {
+      version: 1,
+      boardId: 'session:agy:p1',
+      cwd: '/tmp/workspace',
+      revision: 1,
+      updatedAt: new Date().toISOString(),
+      viewport: { x: 0, y: 0, zoom: 1 },
+      widgets: [],
+    };
+
+    // 1. Built-in default template from prompts/system.md
+    const builtIn = buildDefaultBoardSystemPrompt(mockBoard, loader);
+    assert.match(builtIn, /board_upsert_card/);
+    assert.match(builtIn, /session:agy:p1/);
+    assert.match(builtIn, /\/tmp\/workspace/);
+
+    // 2. Drop an override file into overrideDir -> takes effect immediately without restart
+    const overrideFile = path.join(overrideDir, 'system.md');
+    await fs.writeFile(overrideFile, 'CUSTOM_V1 board={{boardId}}{{cwdClause}}\n');
+    assert.equal(
+      buildDefaultBoardSystemPrompt(mockBoard, loader),
+      'CUSTOM_V1 board=session:agy:p1，工作目录 cwd: `/tmp/workspace`',
+    );
+
+    // 3. Edit override file on disk -> hot-reloads on next render
+    await fs.writeFile(overrideFile, 'CUSTOM_V2_LONGER board={{boardId}}\n');
+    assert.equal(buildDefaultBoardSystemPrompt(mockBoard, loader), 'CUSTOM_V2_LONGER board=session:agy:p1');
+
+    // 4. Pen-idle & generate-widget external templates render cleanly
+    const penPrompt = buildBoardTurnPrompt({
+      board: mockBoard,
+      intent: { intent: 'pen_idle_observe', sketchWidgetId: 'ink-1', sketchRevision: 3 },
+      includeSystemInstructions: false,
+      promptLoader: loader,
+    });
+    assert.match(penPrompt, /\[SILENT_OK\]/);
+    assert.match(penPrompt, /ink-1/);
+
+    // 5. Removing override file falls back cleanly to built-in default
+    await fs.rm(overrideFile);
+    assert.match(buildDefaultBoardSystemPrompt(mockBoard, loader), /board_render_web_widget/);
+
+    // 6. Path traversal filenames are rejected
+    assert.throws(() => new PromptLoader({ defaultDir: overrideDir }).load('../etc/passwd'));
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true });
+    await fs.rm(overrideDir, { recursive: true, force: true });
   }
 });
