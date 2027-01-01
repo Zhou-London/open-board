@@ -185,6 +185,15 @@ test('Pluggable widgets, pure-view file preview, board isolation, library promot
     dataDir,
     host: '127.0.0.1',
     port: 0,
+    widgets: [
+      {
+        type: 'app-kpi',
+        name: 'App KPI',
+        description: 'Host-bundled KPI widget',
+        propsSchema: { type: 'object', properties: { value: { type: 'number' } }, required: ['value'] },
+        defaultSize: { w: 360, h: 240 },
+      },
+    ],
     extensions: [demoExtension],
   });
   const base = `http://127.0.0.1:${handle.port}`;
@@ -216,6 +225,32 @@ test('Pluggable widgets, pure-view file preview, board isolation, library promot
       'board_focus_widget',
       'board_remove_widget',
     ]);
+
+    // 1b. Host-bundled app widget is exposed via board_list_widgets and cannot be overwritten by agent
+    const listBefore = await fetchJson<{ widgets: WidgetManifest[] }>(
+      `${base}/api/boards/${encodeURIComponent(boardA)}/widgets`,
+    );
+    assert.ok(listBefore.body.widgets.some((w) => w.type === 'app-kpi' && w.scope === 'builtin'));
+
+    const overwriteAppWidget = await fetchJson<{ result: { isError?: boolean } }>(`${base}/mcp`, {
+      method: 'POST',
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 11,
+        method: 'tools/call',
+        params: {
+          name: 'board_define_widget',
+          arguments: {
+            boardId: boardA,
+            type: 'app-kpi',
+            name: 'Hack',
+            description: 'Attempt overwrite',
+            code: `export default function X() { return <div />; }`,
+          },
+        },
+      }),
+    });
+    assert.equal(overwriteAppWidget.body.result.isError, true);
 
     // 2. Pure-view file-preview stores ZERO content in board.json
     const fileCall = await fetchJson<{ result: { isError?: boolean; content: Array<{ text: string }> } }>(

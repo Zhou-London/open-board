@@ -46,14 +46,14 @@ app: "Custom App" {
   class: top_group
 
   ui: "App UI" { class: box }
-  extension: "Extension" { class: box }
+  widgets: "Widgets" { class: box }
 }
 
 web: "Web" {
   class: mid_group
 
   canvas: "Canvas" { class: box }
-  widgets: "Widgets" { class: box }
+  runtime: "Widget Runtime" { class: box }
 }
 
 server: "Server" {
@@ -61,7 +61,7 @@ server: "Server" {
 
   acp: "ACP Runtime" { class: box }
   mcp: "MCP & Store" { class: box }
-  registry: "Hooks" { class: box }
+  registry: "Widget Registry" { class: box }
 }
 
 agents: "ACP Clients" {
@@ -69,14 +69,17 @@ agents: "ACP Clients" {
 
   agy: "Antigravity" { class: box }
   hermes: "Hermes" { class: box }
-  other: "Custom ACP" { class: box }
+  grok: "Grok Build" { class: box }
+  other: "Any ACP" { class: box }
 }
 
-app.ui -> web: "open-board/web" { class: edge }
-app.extension -> server.registry: "open-board/server" { class: edge }
+app.ui -> web.canvas: "open-board/web" { class: edge }
+app.widgets -> web.runtime: "TSX Components" { class: edge }
+app.widgets -> server.registry: "Manifests" { class: edge }
 
 web.canvas <-> server.acp: "WebSocket" { class: edge }
-web.widgets <-> server.mcp: "Board State" { class: edge }
+web.runtime <-> server.registry: "ESM Bundles" { class: edge }
+web.canvas <-> server.mcp: "Board State" { class: edge }
 
 server.acp <-> agents: "ACP" { class: edge }
 server.mcp <-> agents: "MCP" { class: edge }

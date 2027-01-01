@@ -5,6 +5,7 @@ import esbuild from 'esbuild';
 import {
   BUILTIN_WIDGET_MANIFESTS,
   RESERVED_WIDGET_TYPES,
+  type AppWidgetManifest,
   type PromoteWidgetRequest,
   type WidgetChrome,
   type WidgetDefinition,
@@ -144,9 +145,39 @@ export async function compileWidgetTsx(type: string, sourceCode: string): Promis
 
 export class WidgetRegistry {
   private readonly store: BoardStore;
+  private readonly appWidgets = new Map<string, WidgetManifest>();
 
-  constructor(store: BoardStore) {
+  constructor(store: BoardStore, appWidgets: readonly AppWidgetManifest[] = []) {
     this.store = store;
+    const now = new Date().toISOString();
+    for (const item of appWidgets) {
+      const type = assertValidWidgetType(item.type);
+      this.appWidgets.set(type, {
+        type,
+        name: item.name.trim() || type,
+        description: item.description.trim() || item.name.trim() || type,
+        chrome: item.chrome === 'frameless' ? 'frameless' : 'frame',
+        defaultSize: {
+          w: clampDimension(item.defaultSize?.w, 520, 240, 1200),
+          h: clampDimension(item.defaultSize?.h, 400, 180, 1000),
+        },
+        propsSchema:
+          item.propsSchema && typeof item.propsSchema === 'object'
+            ? item.propsSchema
+            : { type: 'object', properties: {} },
+        scope: 'builtin',
+        version: Number(item.version) || 1,
+        updatedAt: now,
+      });
+    }
+  }
+
+  private assertWritableWidgetType(raw: string): string {
+    const type = assertValidWidgetType(raw);
+    if (this.appWidgets.has(type)) {
+      throw new Error(`组件类型 "${type}" 已由宿主应用内置注册，请更换其他名称。`);
+    }
+    return type;
   }
 
   private libraryRoot(): string {
@@ -227,6 +258,9 @@ export class WidgetRegistry {
     for (const builtin of BUILTIN_WIDGET_MANIFESTS) {
       map.set(builtin.type, builtin);
     }
+    for (const appWidget of this.appWidgets.values()) {
+      map.set(appWidget.type, appWidget);
+    }
     for (const lib of await this.listLibraryManifests()) {
       map.set(lib.type, lib);
     }
@@ -262,7 +296,7 @@ export class WidgetRegistry {
   }
 
   async getManifest(type: string, boardId?: string): Promise<WidgetManifest | null> {
-    const builtin = BUILTIN_WIDGET_MANIFESTS.find((m) => m.type === type);
+    const builtin = BUILTIN_WIDGET_MANIFESTS.find((m) => m.type === type) ?? this.appWidgets.get(type);
     if (builtin) return builtin;
     const loc = await this.resolveStoredDir(type, boardId);
     if (!loc) return null;
@@ -270,7 +304,7 @@ export class WidgetRegistry {
   }
 
   async getDefinition(type: string, boardId?: string): Promise<WidgetDefinition | null> {
-    const builtin = BUILTIN_WIDGET_MANIFESTS.find((m) => m.type === type);
+    const builtin = BUILTIN_WIDGET_MANIFESTS.find((m) => m.type === type) ?? this.appWidgets.get(type);
     if (builtin) return builtin;
     const loc = await this.resolveStoredDir(type, boardId);
     if (!loc) return null;
@@ -281,7 +315,7 @@ export class WidgetRegistry {
   }
 
   async defineBoardWidget(boardId: string, input: DefineWidgetInput): Promise<WidgetDefinition> {
-    const type = assertValidWidgetType(input.type);
+    const type = this.assertWritableWidgetType(input.type);
     const name = input.name.trim() || type;
     const description = input.description.trim() || name;
     const compiled = await compileWidgetTsx(type, input.code);
@@ -358,7 +392,7 @@ export class WidgetRegistry {
       throw new Error(`当前白板未找到临时组件：${cleanSource}`);
     }
 
-    const targetType = assertValidWidgetType(options.targetType?.trim() || cleanSource);
+    const targetType = this.assertWritableWidgetType(options.targetType?.trim() || cleanSource);
     const libDir = path.join(this.libraryRoot(), targetType);
     const existingLib = await this.readStoredManifest(libDir, 'library');
     if (existingLib && !options.overwrite) {

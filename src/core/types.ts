@@ -87,6 +87,16 @@ export interface WidgetDefinition extends WidgetManifest {
   code?: string;
 }
 
+export interface AppWidgetManifest {
+  type: string;
+  name: string;
+  description: string;
+  propsSchema: Record<string, unknown>;
+  chrome?: WidgetChrome;
+  defaultSize?: { w: number; h: number };
+  version?: number;
+}
+
 export type CoreWidgetType = 'ai-chat' | 'ink-group' | 'card' | 'file-preview';
 export type WidgetType = CoreWidgetType | (string & {});
 

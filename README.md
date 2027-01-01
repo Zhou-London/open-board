@@ -56,7 +56,7 @@
 | **Streamable HTTP MCP + stdio Bridge** | Hosts an embedded `/mcp` server so agents directly manipulate the board. Automatically attaches `mcp-stdio-bridge.js` for ACP clients that only support stdio MCP transports. |
 | **Dual Permission Modes** | Switch per-session anytime between **`auto`** (auto-approves regular actions while guarding catastrophic shell commands) and **`ask`** (auto-allows board MCP & workspace reads, prompts an interactive modal for edits/shell). |
 | **Desktop, iPad & Mobile-First UI** | Built strictly on HeroUI v3 semantic tokens (Light & Dark), switchable Chinese/English localization (`System / 中文 / English`), self-hosted sliced CJK typography (Noto Sans SC / LXGW WenKai), wheel-to-zoom, double-click fullscreen, widget collapse, and a single-bar top Popover switcher at `320px`. |
-| **Composable Library Architecture** | Run Open Board directly as a standalone ACP Agent UI, or import `open-board/server`, `open-board/core`, and `open-board/web` in your own standalone service to compose custom routes, MCP tools, storage adapters, widgets, and pages with zero runtime plugin boilerplate. |
+| **Composable Custom Apps** | Run Open Board standalone, or install it as a library and build your own domain app with just **your own UI + your own TypeScript widgets** — agents automatically discover and call your widgets through the built-in MCP meta-tools. |
 
 ---
 
@@ -144,7 +144,7 @@ Open Board exposes a concise built-in MCP control surface at `http://<host>:<por
 
 ## Composing Custom Apps
 
-Instead of dynamic runtime plugins or microfrontend hacks, downstream domain apps install `open-board` as a standard package dependency and compose both backend and frontend directly in code.
+To build a domain app on top of Open Board, **you only need your own UI and your own widgets**. Open Board already handles ACP agent management, streaming progress, infinite canvas, board persistence, bilingual UI, and MCP tool exposure — agents automatically discover and control your widgets via `board_list_widgets` and `board_call_widget`.
 
 ```json
 {
@@ -154,47 +154,52 @@ Instead of dynamic runtime plugins or microfrontend hacks, downstream domain app
 }
 ```
 
-### 1. Server Composition (`open-board/server`)
+### 1. Define Your Widgets (`open-board/core` + `open-board/web`)
 
-Pass one or more [`OpenBoardExtension`](src/core/extension.ts) objects into `startOpenBoardServer()` to mount domain routes, custom MCP tools, prefixed `boardId` storage adapters, prompt hooks, and permission hooks:
+Declare a manifest (shared with the server so agents know its `propsSchema`) and write a standard React component — with full access to your own npm dependencies (charts, 3D, audio, domain editors, etc.):
 
 ```ts
-import { startOpenBoardServer, type OpenBoardExtension } from 'open-board/server';
+// src/shared/widgets.ts
+import type { AppWidgetManifest } from 'open-board/core';
 
-const myDomainExtension: OpenBoardExtension = {
-  id: 'my-domain',
-  setup(api) {
-    api.registerStorageAdapter({
-      prefix: 'app:',
-      async resolveBoardDir(boardId) {
-        return `/data/boards/${boardId.slice('app:'.length)}`;
-      },
-    });
-    api.registerMcpTool({
-      definition: { name: 'app_custom_action', description: '...', inputSchema: { type: 'object', properties: {} } },
-      handler: async () => ({ content: [{ type: 'text', text: 'ok' }] }),
-    });
-    api.registerRouteHandler(async (ctx) => {
-      if (ctx.method === 'GET' && ctx.pathname === '/api/app/summary') {
-        ctx.sendJson(200, { ok: true });
-        return true;
-      }
-      return false;
-    });
+export const metricChartManifest: AppWidgetManifest = {
+  type: 'metric-chart',
+  name: 'Metric Chart',
+  description: 'Interactive time-series chart for a workspace metric',
+  propsSchema: {
+    type: 'object',
+    properties: {
+      series: { type: 'array', items: { type: 'number' } },
+      unit: { type: 'string' },
+    },
+    required: ['series'],
   },
+  defaultSize: { w: 560, h: 360 },
 };
-
-await startOpenBoardServer({
-  appName: 'my-domain-app',
-  port: 4460,
-  webDistDir: './dist/web',
-  extensions: [myDomainExtension],
-});
 ```
 
-### 2. Frontend Composition (`open-board/web`)
+```tsx
+// src/web/widgets/MetricChartWidget.tsx
+import type { WidgetComponentProps } from 'open-board/web';
 
-Import `open-board/web/styles.css` in your Tailwind v4 stylesheet and compose `AppShell`, `BoardPage`, `RichMarkdown`, `SketchWidget`, `SettingsProvider`, and `ThemeProvider` inside a single standard React 19 + HeroUI v3 + Vite build:
+export function MetricChartWidget({
+  data,
+  host,
+}: WidgetComponentProps<{ series: number[]; unit?: string }>) {
+  return (
+    <div className="p-4 flex flex-col gap-2">
+      <span className="text-xs text-muted">{host.locale === 'zh' ? '实时指标' : 'Live metric'}</span>
+      <div className="font-mono text-lg tabular-nums">
+        {data.series.at(-1) ?? 0} {data.unit ?? ''}
+      </div>
+    </div>
+  );
+}
+```
+
+### 2. Compose Your UI (`open-board/web`)
+
+Import `open-board/web/styles.css` in your Tailwind v4 stylesheet and pass your widget components into `BoardPage` (alongside any custom pages, navigation, or chrome you build with `AppShell`, `SettingsProvider`, `ThemeProvider`, and `useI18n`):
 
 ```css
 /* src/web/globals.css */
@@ -203,9 +208,47 @@ Import `open-board/web/styles.css` in your Tailwind v4 stylesheet and compose `A
 ```
 
 ```tsx
-import { AppShell, BoardPage, SettingsProvider, ThemeProvider } from 'open-board/web';
+// src/web/App.tsx
+import { BoardPage, SettingsProvider, ThemeProvider } from 'open-board/web';
 import 'open-board/web/fonts';
+import { MetricChartWidget } from './widgets/MetricChartWidget';
+
+const APP_WIDGETS = {
+  'metric-chart': MetricChartWidget,
+};
+
+export function App() {
+  return (
+    <ThemeProvider>
+      <SettingsProvider>
+        <BoardPage widgets={APP_WIDGETS} />
+      </SettingsProvider>
+    </ThemeProvider>
+  );
+}
 ```
+
+### 3. Boot the Server (`open-board/server`)
+
+Pass your built frontend directory and widget manifests into `startOpenBoardServer()` — no custom MCP tools or glue routes required:
+
+```ts
+// src/server/main.ts
+import { startOpenBoardServer } from 'open-board/server';
+import { metricChartManifest } from '../shared/widgets.js';
+
+await startOpenBoardServer({
+  appName: 'my-domain-app',
+  port: 4460,
+  webDistDir: './dist/web',
+  widgets: [metricChartManifest],
+});
+```
+
+Agents on any board can now call your bundled `metric-chart` widget **and** still author temporary TSX widgets on the fly via `board_define_widget`.
+
+> [!NOTE]
+> Need custom backend HTTP routes, prefixed `boardId` storage adapters, or non-widget domain MCP tools? Pass optional [`extensions: [OpenBoardExtension]`](src/core/extension.ts) to `startOpenBoardServer()`.
 
 ---
 

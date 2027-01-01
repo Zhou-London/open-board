@@ -8,6 +8,7 @@ import type {
   AcpSessionSummary,
   AgentPlanEntry,
   AgentSessionsResponse,
+  AppWidgetManifest,
   BoardIntentRequest,
   BoardState,
   CreateSessionBoardRequest,
@@ -124,6 +125,7 @@ export {
   resolvePackagePromptsDir,
 };
 export { WidgetRegistry, compileWidgetTsx };
+export type { AppWidgetManifest };
 export type {
   BoardStorageAdapter,
   ExtensionRouteContext,
@@ -144,6 +146,7 @@ export interface StartOpenBoardServerOptions {
   port?: number;
   webDistDir?: string;
   promptsDir?: string;
+  widgets?: AppWidgetManifest[];
   extensions?: OpenBoardExtension[];
 }
 
@@ -174,7 +177,7 @@ export async function startOpenBoardServer(
   const startedAt = Date.now();
 
   const store = new BoardStore(dataDir);
-  const widgets = new WidgetRegistry(store);
+  const widgets = new WidgetRegistry(store, options.widgets);
   const cfg = await store.loadConfig();
 
   const roomClients = new Map<string, Set<WebSocket>>();

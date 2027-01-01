@@ -8,7 +8,7 @@ import { formatMessage, type ResolvedLocale } from "../lib/i18n";
 import { RichMarkdown } from "../components/RichMarkdown";
 import { CardWidget } from "../components/widgets/CardWidget";
 import { FilePreviewWidget } from "../components/widgets/FilePreviewWidget";
-import type { WidgetComponent, WidgetHost } from "./sdk";
+import type { WidgetComponent, WidgetComponentMap, WidgetHost } from "./sdk";
 
 declare global {
   interface Window {
@@ -122,16 +122,23 @@ interface WidgetPluginRendererProps {
   widget: Widget;
   manifest?: WidgetManifest;
   host: WidgetHost;
+  widgets?: WidgetComponentMap;
 }
 
-export function WidgetPluginRenderer({ widget, manifest, host }: WidgetPluginRendererProps) {
-  const builtin = BUILTIN_WIDGET_COMPONENTS[widget.type];
+export function WidgetPluginRenderer({
+  widget,
+  manifest,
+  host,
+  widgets,
+}: WidgetPluginRendererProps) {
+  const staticComp = (widgets?.[widget.type] ??
+    BUILTIN_WIDGET_COMPONENTS[widget.type]) as WidgetComponent | undefined;
   const [loadedComp, setLoadedComp] = React.useState<WidgetComponent | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [retryTick, setRetryTick] = React.useState(0);
 
   React.useEffect(() => {
-    if (builtin) return;
+    if (staticComp) return;
     if (!manifest) {
       setLoadedComp(null);
       setLoadError(formatMessage(host.locale, "widget.notFoundError", { type: widget.type }));
@@ -156,11 +163,11 @@ export function WidgetPluginRenderer({ widget, manifest, host }: WidgetPluginRen
     return () => {
       cancelled = true;
     };
-  }, [builtin, host.boardId, host.locale, manifest, widget.type, retryTick]);
+  }, [staticComp, host.boardId, host.locale, manifest, widget.type, retryTick]);
 
-  const Component = (builtin as WidgetComponent | undefined) ?? loadedComp;
+  const Component = staticComp ?? loadedComp;
 
-  if (!builtin && loadError) {
+  if (!staticComp && loadError) {
     return (
       <div className="p-4">
         <Alert status="danger">

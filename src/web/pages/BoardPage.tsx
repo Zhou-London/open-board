@@ -76,13 +76,14 @@ import { useOpenBoardSettings } from "../lib/settings";
 import { useTheme } from "../lib/theme";
 import { useBoardSocket } from "../lib/ws";
 import { WidgetPluginRenderer } from "../widgets/runtime";
-import type { WidgetHost } from "../widgets/sdk";
+import type { WidgetComponentMap, WidgetHost } from "../widgets/sdk";
 
 export interface BoardPageProps {
   boardIdOverride?: string;
   titleOverride?: string;
   backTo?: string;
   backLabel?: string;
+  widgets?: WidgetComponentMap;
 }
 
 function isInkGroupWidget(w: Widget): w is InkGroupWidgetType {
@@ -150,6 +151,7 @@ export function BoardPage({
   titleOverride,
   backTo = "/",
   backLabel,
+  widgets: customWidgets,
 }: BoardPageProps = {}) {
   const params = useParams();
   const boardId = boardIdOverride ?? (params.boardId ? decodeURIComponent(params.boardId) : "");
@@ -1389,6 +1391,7 @@ export function BoardPage({
         widget={widget}
         manifest={manifestMap.get(widget.type)}
         host={buildWidgetHost(widget)}
+        widgets={customWidgets}
       />
     );
   };

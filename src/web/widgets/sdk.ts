@@ -22,3 +22,6 @@ export interface WidgetComponentProps<TData = Record<string, unknown>> {
 export type WidgetComponent<TData = Record<string, unknown>> = ComponentType<
   WidgetComponentProps<TData>
 >;
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type WidgetComponentMap = Record<string, WidgetComponent<any>>;

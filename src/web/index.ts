@@ -52,4 +52,9 @@ export {
 export { ThemeProvider, useTheme } from "./lib/theme";
 export { useBoardSocket } from "./lib/ws";
 export { WidgetPluginRenderer, installWidgetRuntime } from "./widgets/runtime";
-export type { WidgetComponent, WidgetComponentProps, WidgetHost } from "./widgets/sdk";
+export type {
+  WidgetComponent,
+  WidgetComponentMap,
+  WidgetComponentProps,
+  WidgetHost,
+} from "./widgets/sdk";
