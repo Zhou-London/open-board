@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { BoardIntentRequest, BoardState } from '../core/index.js';
+import { BUILTIN_WIDGET_MANIFESTS, type BoardIntentRequest, type BoardState } from '../core/index.js';
 
 interface CachedTemplate {
   filePath: string;
@@ -10,10 +10,6 @@ interface CachedTemplate {
   content: string;
 }
 
-/**
- * Single-pass `{{var}}` placeholder renderer.
- * Values inserted from `vars` are never re-scanned, preventing template injection.
- */
 export function renderPromptTemplate(
   template: string,
   vars: Record<string, string | number | undefined | null>,
@@ -25,10 +21,6 @@ export function renderPromptTemplate(
   return rendered.replace(/\n{3,}/g, '\n\n').trim();
 }
 
-/**
- * Walks up from a module URL to locate the nearest `<pkgRoot>/prompts` directory
- * containing `sentinelFile` (works across `src/`, `dist/server/`, `dist-tests/`, and `node_modules/`).
- */
 export function resolvePackagePromptsDir(
   importMetaUrl: string,
   sentinelFile = 'system.md',
@@ -36,9 +28,7 @@ export function resolvePackagePromptsDir(
   let current = path.dirname(fileURLToPath(importMetaUrl));
   for (let depth = 0; depth < 6; depth += 1) {
     const candidate = path.join(current, 'prompts');
-    if (fs.existsSync(path.join(candidate, sentinelFile))) {
-      return candidate;
-    }
+    if (fs.existsSync(path.join(candidate, sentinelFile))) return candidate;
     const parent = path.dirname(current);
     if (parent === current) break;
     current = parent;
@@ -46,10 +36,6 @@ export function resolvePackagePromptsDir(
   throw new Error(`Could not locate prompts directory containing "${sentinelFile}" from ${importMetaUrl}`);
 }
 
-/**
- * Hot-reloading Markdown prompt template loader with layered override directories.
- * Checks `overrideDirs` in order before falling back to `defaultDir`, caching reads by `(path, mtimeMs, size)`.
- */
 export class PromptLoader {
   readonly defaultDir: string;
   readonly overrideDirs: string[];
@@ -74,17 +60,11 @@ export class PromptLoader {
     const safeName = this.assertSafeFilename(filename);
     for (const dir of this.overrideDirs) {
       const candidate = path.join(dir, safeName);
-      if (fs.existsSync(candidate)) {
-        return candidate;
-      }
+      if (fs.existsSync(candidate)) return candidate;
     }
     const fallback = path.join(this.defaultDir, safeName);
-    if (fs.existsSync(fallback)) {
-      return fallback;
-    }
-    throw new Error(
-      `Prompt template "${safeName}" not found in overrideDirs or defaultDir (${this.defaultDir})`,
-    );
+    if (fs.existsSync(fallback)) return fallback;
+    throw new Error(`Prompt template "${safeName}" not found in ${this.defaultDir}`);
   }
 
   load(filename: string): string {
@@ -100,12 +80,7 @@ export class PromptLoader {
       return cached.content;
     }
     const content = fs.readFileSync(filePath, 'utf-8');
-    this.cache.set(filename, {
-      filePath,
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
-      content,
-    });
+    this.cache.set(filename, { filePath, mtimeMs: stat.mtimeMs, size: stat.size, content });
     return content;
   }
 
@@ -122,66 +97,53 @@ export function createOpenBoardPromptLoader(options?: {
   promptsDir?: string;
 }): PromptLoader {
   const envDir = process.env.OPEN_BOARD_PROMPTS_DIR?.trim() || null;
-  const overrideDirs = [
-    options?.promptsDir ?? envDir,
-    options?.dataDir ? path.join(options.dataDir, 'prompts') : null,
-  ];
   return new PromptLoader({
     defaultDir: DEFAULT_OPEN_BOARD_PROMPTS_DIR,
-    overrideDirs,
+    overrideDirs: [
+      options?.promptsDir ?? envDir,
+      options?.dataDir ? path.join(options.dataDir, 'prompts') : null,
+    ],
   });
 }
 
 export function formatBoardSummary(board: BoardState): string {
-  const activeWidgets = board.widgets.filter((w) => !w.collapsed);
-  if (activeWidgets.length === 0) return '当前白板为空。';
-  return activeWidgets
+  if (board.widgets.length === 0) return '空';
+  return board.widgets
     .map((w) => {
-      if (w.type === 'ai-chat') {
-        return `- [${w.id}] 对话「${w.title}」位置(${w.layout.x},${w.layout.y})`;
-      }
-      if (w.type === 'card' || w.type === 'knowledge-card') {
-        const data = w.data as { variant?: string; masteryStatus?: string };
-        const extra = data.masteryStatus ? `, 状态=${data.masteryStatus}` : '';
-        return `- [${w.id}] 卡片「${w.title}」(${data.variant ?? 'note'}${extra}) 位置(${w.layout.x},${w.layout.y})`;
-      }
-      if (w.type === 'interactive-web') {
-        const data = w.data as { telemetry?: Record<string, unknown> };
-        const telem = data.telemetry
-          ? ` 状态=${JSON.stringify(data.telemetry).slice(0, 160)}`
-          : '';
-        return `- [${w.id}] 交互组件「${w.title}」位置(${w.layout.x},${w.layout.y})${telem}`;
-      }
       if (w.type === 'file-preview') {
         const data = w.data as { relPath?: string; startLine?: number; endLine?: number };
-        return `- [${w.id}] 代码文件「${data.relPath ?? w.title}」行 ${data.startLine ?? 1}-${data.endLine ?? '?'} 位置(${w.layout.x},${w.layout.y})`;
+        const range = data.startLine ? ` L${data.startLine}-${data.endLine ?? ''}` : '';
+        return `- [${w.id}] file-preview「${data.relPath ?? w.title}」${range} (${w.layout.x},${w.layout.y})`;
       }
-      if (w.type === 'ink-group' || w.type === 'sketch') {
+      if (w.type === 'ink-group') {
         const data = w.data as { strokes?: unknown[]; revision?: number };
-        return `- [${w.id}] 手绘「${w.title}」(${data.strokes?.length ?? 0} 笔, rev=${data.revision ?? 0}) 位置(${w.layout.x},${w.layout.y})`;
+        return `- [${w.id}] ink-group「${w.title}」(${data.strokes?.length ?? 0}笔, rev=${data.revision ?? 0}) (${w.layout.x},${w.layout.y})`;
       }
-      return `- [${w.id}] ${w.type}「${w.title}」位置(${w.layout.x},${w.layout.y})`;
+      return `- [${w.id}] ${w.type}「${w.title}」(${w.layout.x},${w.layout.y})`;
     })
     .join('\n');
 }
 
-/**
- * Renders the universal Open Board system prompt from `prompts/system.md`
- * (overridable via `promptsDir`, `OPEN_BOARD_PROMPTS_DIR`, or `<dataDir>/prompts/system.md`).
- */
 export function buildDefaultBoardSystemPrompt(
   board: BoardState,
   loader: PromptLoader = defaultPromptLoader,
+  availableWidgetTypes?: string[],
 ): string {
+  const types =
+    availableWidgetTypes && availableWidgetTypes.length > 0
+      ? availableWidgetTypes
+      : BUILTIN_WIDGET_MANIFESTS.map((m) => m.type);
   return loader.render('system.md', {
     boardId: board.boardId,
-    cwdClause: board.cwd ? `，工作目录 cwd: \`${board.cwd}\`` : '',
+    cwdClause: board.cwd ? `, cwd: \`${board.cwd}\`` : '',
+    availableWidgets: types.join(', '),
   });
 }
 
 export function buildBoardTurnPrompt(params: {
   board: BoardState;
   intent: BoardIntentRequest;
+  availableWidgetTypes?: string[];
   extraPluginPrompt?: string | null;
   includeSystemInstructions?: boolean;
   promptLoader?: PromptLoader;
@@ -189,6 +151,7 @@ export function buildBoardTurnPrompt(params: {
   const {
     board,
     intent,
+    availableWidgetTypes,
     extraPluginPrompt,
     includeSystemInstructions = true,
     promptLoader = defaultPromptLoader,
@@ -196,9 +159,8 @@ export function buildBoardTurnPrompt(params: {
   const sections: string[] = [];
 
   if (includeSystemInstructions) {
-    sections.push(buildDefaultBoardSystemPrompt(board, promptLoader));
+    sections.push(buildDefaultBoardSystemPrompt(board, promptLoader, availableWidgetTypes));
   }
-
   if (extraPluginPrompt && extraPluginPrompt.trim()) {
     sections.push(extraPluginPrompt.trim());
   }
@@ -211,20 +173,13 @@ export function buildBoardTurnPrompt(params: {
         boardSummary: formatBoardSummary(board),
       }),
     );
-  } else if (intent.intent === 'generate_widget') {
-    sections.push(
-      promptLoader.render('generate-widget.md', {
-        widgetPrompt: intent.widgetPrompt || intent.text || '请生成一个交互可视化组件',
-        boardSummary: formatBoardSummary(board),
-      }),
-    );
   } else {
     const userText = (intent.text ?? '').trim();
     if (includeSystemInstructions || extraPluginPrompt) {
-      sections.push(`当前白板组件：\n${formatBoardSummary(board)}`);
-      sections.push(`用户消息：\n${userText || '（用户发送了语音/图片输入）'}`);
+      sections.push(`白板组件：\n${formatBoardSummary(board)}`);
+      sections.push(userText || '（语音/图片输入）');
     } else {
-      sections.push(userText || '（用户发送了语音/图片输入）');
+      sections.push(userText || '（语音/图片输入）');
     }
   }
 

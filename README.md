@@ -30,7 +30,7 @@
 
 <p>
   <strong>Break AI agents out of a linear chat box.</strong><br/>
-  Open Board connects to any <a href="https://agentclientprotocol.com">ACP-compatible</a> coding or general agent and turns every session into a live spatial whiteboard — with Markdown/LaTeX cards, syntax-highlighted code previews, sandboxed interactive web labs, freehand Apple Pencil sketching, and a clean library API for building standalone domain apps on top.
+  Open Board connects to any <a href="https://agentclientprotocol.com">ACP-compatible</a> coding or general agent and turns every session into a live spatial whiteboard — with Markdown/LaTeX cards, pure-view syntax-highlighted file previews, live Agent-authored TypeScript widgets, freehand Apple Pencil sketching, bilingual zh/en UI, and a clean library API for building standalone domain apps on top.
 </p>
 
 <p>
@@ -49,12 +49,13 @@
 
 | Capability | Details |
 | :--- | :--- |
-| **Multi-ACP Client Runtime** | Auto-detects local ACP clients (`agy acp`, `hermes-acp`, `claude-code-acp`, `codex-acp`, `opencode acp`, plus custom profiles). Lists existing CLI/IDE sessions grouped by project (`cwd`) via `session/list` and replays history into the whiteboard via `session/load`. |
-| **5 Core Spatial Primitives** | `ai-chat` (streaming + voice input + tool timeline), `card` (GFM Markdown, KaTeX math, tables, Obsidian-style callouts, annotations), `file-preview` (read-only syntax-highlighted code with line numbers & highlight bands), `interactive-web` (strict CSP HTML/JS labs with live theme bridge), and `ink-group` (background freehand Apple Pencil strokes with auto pen-idle vision observe). |
+| **Multi-ACP Client Auto-Discovery** | Auto-detects local ACP clients including `agy`, `hermes-acp`, **Grok Build (`grok agent stdio`)**, `claude-agent-acp`, `codex-acp`, `gemini --acp`, `copilot --acp --stdio`, `opencode`, `goose`, `cursor-agent`, `kimi`, `kiro-cli`, `auggie`, `qwen`, `junie`, plus runtime rescan & custom profiles. |
+| **Pluggable TypeScript Widgets** | Built-in `card` (Markdown/LaTeX/Callouts) and pure-view `file-preview` (zero content copied into board state), plus live Agent-authored TSX widgets compiled via `esbuild` on the fly — temporary per-board by default, promotable to the global Component Library with one click. |
+| **Rich Agent Progress** | Streams ACP `agent_thought_chunk`, `plan` checklists, and detailed `tool_call` / `tool_call_update` steps with targets and durations into the `ai-chat` timeline. |
 | **Native Vector Zoom** | Two-phase zoom architecture: GPU pan/pinch while moving, settling automatically to native CSS `zoom` above `100%` so text and formulas stay razor-sharp at `160%`–`240%` with zero bitmap blur. |
 | **Streamable HTTP MCP + stdio Bridge** | Hosts an embedded `/mcp` server so agents directly manipulate the board. Automatically attaches `mcp-stdio-bridge.js` for ACP clients that only support stdio MCP transports. |
 | **Dual Permission Modes** | Switch per-session anytime between **`auto`** (auto-approves regular actions while guarding catastrophic shell commands) and **`ask`** (auto-allows board MCP & workspace reads, prompts an interactive modal for edits/shell). |
-| **Desktop, iPad & Mobile-First UI** | Built strictly on HeroUI v3 semantic tokens (Light & Dark), self-hosted sliced CJK typography (Noto Sans SC / LXGW WenKai), wheel-to-zoom, double-click fullscreen, widget collapse, and a single-bar top Popover switcher at `320px`. |
+| **Desktop, iPad & Mobile-First UI** | Built strictly on HeroUI v3 semantic tokens (Light & Dark), switchable Chinese/English localization (`System / 中文 / English`), self-hosted sliced CJK typography (Noto Sans SC / LXGW WenKai), wheel-to-zoom, double-click fullscreen, widget collapse, and a single-bar top Popover switcher at `320px`. |
 | **Composable Library Architecture** | Run Open Board directly as a standalone ACP Agent UI, or import `open-board/server`, `open-board/core`, and `open-board/web` in your own standalone service to compose custom routes, MCP tools, storage adapters, widgets, and pages with zero runtime plugin boilerplate. |
 
 ---
@@ -113,7 +114,7 @@ pnpm start
 | `--host` | `OPEN_BOARD_HOST` | `127.0.0.1` | Bind address for HTTP/WebSocket/MCP server |
 | `--port` | `OPEN_BOARD_PORT` | `4450` | Listening port |
 | `--data-dir` | `OPEN_BOARD_DATA_DIR` | `~/.open-board` | Directory storing `config.json`, board index, freeform boards, and optional `prompts/*.md` overrides |
-| `--prompts-dir` | `OPEN_BOARD_PROMPTS_DIR` | `<pkg>/prompts` | Override directory for external Markdown prompt templates (`system.md`, `pen-observe.md`, `generate-widget.md`; hot-reloaded on change) |
+| `--prompts-dir` | `OPEN_BOARD_PROMPTS_DIR` | `<pkg>/prompts` | Override directory for external Markdown prompt templates (`system.md`, `pen-observe.md`; hot-reloaded on change) |
 | — | `OPEN_BOARD_WEB_DIST` | `dist/web` | Override static frontend build directory |
 
 ```bash
@@ -129,12 +130,12 @@ Open Board exposes a concise built-in MCP control surface at `http://<host>:<por
 
 | Tool | Purpose |
 | :--- | :--- |
-| `board_get_state` | Inspect current widgets, layouts, viewport, and metadata for the active board |
-| `board_upsert_card` | Create or update a Markdown / LaTeX / callout `card` (or compact `annotation` sticky note) |
-| `board_render_web_widget` | Mount a self-contained HTML/CSS/JS interactive lab inside a strict CSP sandbox with live light/dark theme sync |
-| `board_open_file` | Pin a read-only syntax-highlighted file slice from the session workspace (`cwd`) with optional highlight line ranges |
-| `board_focus_widget` | Smoothly pan the user's canvas viewport to highlight a specific widget |
-| `board_remove_widget` | Remove an obsolete widget from the board |
+| `board_list_widgets` | List widget types available to a board (built-in, global library, and board-local) with `propsSchema` |
+| `board_call_widget` | Create, update in place (`widgetId`), or replace in place (`replaceWidgetId`) a widget instance |
+| `board_define_widget` | Author or update a temporary TSX widget for the current board (compiled & validated immediately, optional `initialProps` mount) |
+| `board_get_state` | Read current widget instances and layouts on the board |
+| `board_focus_widget` | Smoothly pan and highlight a widget |
+| `board_remove_widget` | Remove one or more unlocked widgets from the board |
 
 > [!TIP]
 > When deploying behind a reverse proxy (e.g. Caddy or Nginx), bind Open Board to a private bridge/loopback interface and block external access to `/mcp` (`403`) so only local host ACP agents can invoke MCP tools.

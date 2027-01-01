@@ -3,7 +3,7 @@ import type { WsClientMessage, WsEvent } from "../../core/types";
 
 export type SocketStatus = "connecting" | "open" | "closed";
 
-export function useStudioSocket(
+export function useBoardSocket(
   roomKey: string | null,
   onEvent: (event: WsEvent) => void,
 ): SocketStatus {

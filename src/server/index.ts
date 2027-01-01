@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import type {
   AcpSessionSummary,
+  AgentPlanEntry,
   AgentSessionsResponse,
   BoardIntentRequest,
   BoardState,
@@ -16,8 +17,9 @@ import type {
   PermissionMode,
   PermissionResolveRequest,
   ProjectSessionGroup,
+  PromoteWidgetRequest,
+  ToolEventSummary,
   UpdateBoardRequest,
-  WidgetTelemetryRequest,
   WsClientMessage,
   WsEvent,
 } from '../core/index.js';
@@ -42,6 +44,7 @@ import {
   renderPromptTemplate,
   resolvePackagePromptsDir,
 } from './prompts.js';
+import { WidgetRegistry, compileWidgetTsx } from './widget-registry.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -62,34 +65,6 @@ const MIME_TYPES: Record<string, string> = {
   '.ttf': 'font/ttf',
   '.ico': 'image/x-icon',
 };
-
-const WIDGET_THEME_STYLE = `<style data-open-board-bridge="theme">:root,[data-theme="light"]{color-scheme:light;--background:oklch(0.9702 0 0);--foreground:oklch(0.2103 0.0059 285.89);--surface:#ffffff;--surface-secondary:oklch(0.9524 0.0013 286.37);--surface-tertiary:oklch(0.9373 0.0013 286.37);--muted:oklch(0.5517 0.0138 285.94);--border:oklch(90% 0.004 286.32);--separator:oklch(92% 0.004 286.32);--accent:oklch(0.6204 0.195 253.83);--accent-foreground:#fdfdfd;--accent-soft:color-mix(in oklab,var(--accent) 15%,transparent);--success:oklch(0.7329 0.1935 150.81);--warning:oklch(0.7819 0.1585 72.33);--danger:oklch(0.6532 0.2328 25.74);}html.dark,[data-theme="dark"]{color-scheme:dark;--background:oklch(12% 0.005 285.823);--foreground:#fdfdfd;--surface:oklch(0.2103 0.0059 285.89);--surface-secondary:oklch(0.257 0.0037 286.14);--surface-tertiary:oklch(0.2721 0.0024 247.91);--muted:oklch(70.5% 0.015 286.067);--border:oklch(28% 0.006 286.033);--separator:oklch(25% 0.006 286.033);--accent:oklch(0.6204 0.195 253.83);--accent-foreground:#fdfdfd;--accent-soft:color-mix(in oklab,var(--accent) 16%,transparent);--success:oklch(0.7329 0.1935 150.81);--warning:oklch(0.8203 0.1388 76.34);--danger:oklch(0.594 0.1967 24.63);}</style>`;
-
-const WIDGET_BRIDGE_SCRIPT =
-  '<script data-open-board-bridge="escape">(function(){if(window.__obBridge)return;window.__obBridge=true;function applyTheme(t){if(t!=="dark"&&t!=="light")return;document.documentElement.classList.toggle("dark",t==="dark");document.documentElement.classList.toggle("light",t==="light");document.documentElement.setAttribute("data-theme",t);}try{var p=new URLSearchParams(window.location.search).get("theme");if(p==="dark"||p==="light")applyTheme(p);}catch(_){}window.addEventListener("message",function(ev){if(ev.data&&(ev.data.type==="open-board:theme"||ev.data.type==="studio:theme")){applyTheme(ev.data.theme);}});window.addEventListener("keydown",function(e){if(e.key==="Escape"||e.keyCode===27){try{window.parent.postMessage({type:"studio:escape"},"*");}catch(_){}}},true);})();</script>';
-
-function injectWidgetBridge(html: string): string {
-  let out = html;
-  if (!out.includes('data-open-board-bridge="theme"')) {
-    if (/<\/head>/i.test(out)) {
-      out = out.replace(/<\/head>/i, (m) => `${WIDGET_THEME_STYLE}${m}`);
-    } else if (/<head[^>]*>/i.test(out)) {
-      out = out.replace(/<head[^>]*>/i, (m) => `${m}${WIDGET_THEME_STYLE}`);
-    } else {
-      out = `${WIDGET_THEME_STYLE}\n${out}`;
-    }
-  }
-  if (!out.includes('data-open-board-bridge="escape"')) {
-    if (/<\/body>/i.test(out)) {
-      out = out.replace(/<\/body>/i, (m) => `${WIDGET_BRIDGE_SCRIPT}${m}`);
-    } else if (/<\/html>/i.test(out)) {
-      out = out.replace(/<\/html>/i, (m) => `${WIDGET_BRIDGE_SCRIPT}${m}`);
-    } else {
-      out = `${out}\n${WIDGET_BRIDGE_SCRIPT}`;
-    }
-  }
-  return out;
-}
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.writeHead(status, {
@@ -114,9 +89,7 @@ async function readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): 
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
-    if (total > 20 * 1024 * 1024) {
-      throw new Error('Request payload too large');
-    }
+    if (total > 20 * 1024 * 1024) throw new Error('Request payload too large');
     chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString('utf-8').trim();
@@ -130,10 +103,7 @@ function stripBase64Prefix(raw: string): string {
 }
 
 function resolveDefaultWebDistDir(): string {
-  if (process.env.OPEN_BOARD_WEB_DIST) {
-    return path.resolve(process.env.OPEN_BOARD_WEB_DIST);
-  }
-  // dist/server -> dist/web
+  if (process.env.OPEN_BOARD_WEB_DIST) return path.resolve(process.env.OPEN_BOARD_WEB_DIST);
   return path.resolve(__dirname, '../web');
 }
 
@@ -153,6 +123,7 @@ export {
   renderPromptTemplate,
   resolvePackagePromptsDir,
 };
+export { WidgetRegistry, compileWidgetTsx };
 export type {
   BoardStorageAdapter,
   ExtensionRouteContext,
@@ -183,6 +154,7 @@ export interface OpenBoardServerHandle {
   port: number;
   dataDir: string;
   store: BoardStore;
+  widgets: WidgetRegistry;
   acpRuntime: AcpRuntime;
   mcpServer: OpenBoardMcpServer;
   extensions: ExtensionRegistry;
@@ -202,9 +174,9 @@ export async function startOpenBoardServer(
   const startedAt = Date.now();
 
   const store = new BoardStore(dataDir);
+  const widgets = new WidgetRegistry(store);
   const cfg = await store.loadConfig();
 
-  // WebSocket rooms
   const roomClients = new Map<string, Set<WebSocket>>();
   const allClients = new Set<WebSocket>();
 
@@ -230,9 +202,7 @@ export async function startOpenBoardServer(
     return `http://${connectHost}:${boundPort}/mcp`;
   };
 
-  const mcpServer = new OpenBoardMcpServer({ store, broadcast });
-
-  // Forward-declared extension registry reference for permission hooks
+  const mcpServer = new OpenBoardMcpServer({ store, widgets, broadcast });
   let extensionRegistryRef: ExtensionRegistry | null = null;
 
   const acpRuntime = new AcpRuntime({
@@ -256,7 +226,6 @@ export async function startOpenBoardServer(
     },
   });
 
-  // Track which sessions already received our system prompt instruction envelope
   const promptedSessions = new Set<string>();
 
   async function runBoardTurn(params: {
@@ -297,11 +266,12 @@ export async function startOpenBoardServer(
       };
     }
 
+    const availableWidgetTypes = (await widgets.listManifests(params.boardId)).map((m) => m.type);
     const extraExtensionPrompts = extensionRegistryRef
       ? await extensionRegistryRef.collectExtraPrompts({ board, intent: params.intent })
       : [];
     const combinedSystemAppend = [
-      buildDefaultBoardSystemPrompt(board, promptLoader),
+      buildDefaultBoardSystemPrompt(board, promptLoader, availableWidgetTypes),
       params.systemPromptAppend ?? '',
       ...extraExtensionPrompts,
     ]
@@ -322,7 +292,6 @@ export async function startOpenBoardServer(
       permissionMode,
     });
 
-    // Save bound sessionId/agentId/cwd onto board
     if (board.sessionId !== sessionId || board.agentId !== agentId || board.cwd !== cwd) {
       await store.mutateBoard(params.boardId, (curr) => ({
         ...curr,
@@ -365,8 +334,10 @@ export async function startOpenBoardServer(
       buildBoardTurnPrompt({
         board,
         intent: params.intent,
+        availableWidgetTypes,
         extraPluginPrompt: extraExtensionPrompts.join('\n\n') || null,
-        includeSystemInstructions: firstPromptInSession && !conn.getSnapshot().capabilities?.systemPromptAppend,
+        includeSystemInstructions:
+          firstPromptInSession && !conn.getSnapshot().capabilities?.systemPromptAppend,
         promptLoader,
       });
 
@@ -405,15 +376,10 @@ export async function startOpenBoardServer(
       silent: isSilent,
     });
 
-    // Fire asynchronously so HTTP endpoint returns immediately while WS streams
     void (async () => {
-      const toolEvents: Array<{
-        id: string;
-        name: string;
-        status: 'running' | 'completed' | 'failed';
-        label: string;
-        updatedAt: string;
-      }> = [];
+      const toolEvents: ToolEventSummary[] = [];
+      let latestPlan: AgentPlanEntry[] = [];
+      let latestThought = '';
 
       try {
         const result = await conn.runPrompt({
@@ -435,6 +401,29 @@ export async function startOpenBoardServer(
                 fullText,
               });
             },
+            onThoughtChunk: (delta, fullThought) => {
+              latestThought = fullThought;
+              if (isSilent) return;
+              broadcast(params.boardId, {
+                type: 'ai_thought_chunk',
+                roomKey: params.boardId,
+                turnId,
+                messageId: assistantMsgId,
+                delta,
+                fullThought,
+              });
+            },
+            onPlanUpdate: (entries) => {
+              latestPlan = entries;
+              if (isSilent) return;
+              broadcast(params.boardId, {
+                type: 'ai_plan_update',
+                roomKey: params.boardId,
+                turnId,
+                messageId: assistantMsgId,
+                entries,
+              });
+            },
             onToolEvent: (tool) => {
               const idx = toolEvents.findIndex((t) => t.id === tool.id);
               if (idx >= 0) toolEvents[idx] = tool;
@@ -443,6 +432,7 @@ export async function startOpenBoardServer(
                 type: 'ai_tool_event',
                 roomKey: params.boardId,
                 turnId,
+                messageId: assistantMsgId,
                 tool,
               });
             },
@@ -453,10 +443,7 @@ export async function startOpenBoardServer(
         const isSilentOk = isSilent && (finalText === '[SILENT_OK]' || finalText === '');
 
         if (isSilent && params.intent.intent === 'pen_idle_observe') {
-          const annotated = toolEvents.some(
-            (t) =>
-              t.name.includes('upsert_card') || t.name.includes('upsert_knowledge_card'),
-          );
+          const annotated = toolEvents.some((t) => t.name.includes('board_call_widget'));
           broadcast(params.boardId, {
             type: 'observe_status',
             roomKey: params.boardId,
@@ -466,7 +453,13 @@ export async function startOpenBoardServer(
           });
         }
 
-        if (!isSilentOk && finalText) {
+        const hasVisibleOutcome =
+          Boolean(finalText) ||
+          toolEvents.length > 0 ||
+          Boolean(latestThought.trim()) ||
+          latestPlan.length > 0;
+
+        if (!isSilentOk && hasVisibleOutcome) {
           const savedBoard = await store.appendChatMessage(params.boardId, {
             id: assistantMsgId,
             role: 'assistant',
@@ -474,7 +467,10 @@ export async function startOpenBoardServer(
             createdAt: new Date().toISOString(),
             intent: params.intent.intent,
             streaming: false,
+            thought: latestThought.trim() || undefined,
+            plan: latestPlan.length > 0 ? latestPlan : undefined,
             toolEvents: toolEvents.length > 0 ? toolEvents : undefined,
+            turnDurationMs: result.durationMs,
           });
           broadcast(params.boardId, {
             type: 'board_patch',
@@ -489,6 +485,7 @@ export async function startOpenBoardServer(
           turnId,
           messageId: assistantMsgId,
           stopReason: result.stopReason,
+          durationMs: result.durationMs,
           silent: isSilent,
         });
       } catch (err) {
@@ -570,7 +567,6 @@ export async function startOpenBoardServer(
         });
         return saved;
       },
-      saveWidgetHtml: (boardId, widgetId, html) => store.saveWidgetHtml(boardId, widgetId, html),
       getBoardCwd: (boardId) => store.resolveBoardCwd(boardId),
       getDefaultAgentId: () => acpRuntime.getDefaultAgentId(cfg.settings.defaultAgentId),
       runBoardTurn,
@@ -584,7 +580,6 @@ export async function startOpenBoardServer(
     await extensions.mount(ext);
   }
 
-  // Helper: list sessions for an ACP agent grouped by project cwd
   async function getAgentSessionsGrouped(agentId: string): Promise<AgentSessionsResponse> {
     const conn = acpRuntime.getConnection(agentId);
     const index = await store.loadBoardIndex();
@@ -600,7 +595,7 @@ export async function startOpenBoardServer(
       try {
         listed = await conn.listSessions();
       } catch {
-        // Fallback to local indexed boards if agent fails to connect
+        // Fallback to locally indexed boards
       }
     }
 
@@ -614,18 +609,15 @@ export async function startOpenBoardServer(
         boardId,
         cwd: local?.cwd || s.cwd,
         title: local?.title || s.title,
-        updatedAt:
-          local && local.updatedAt > s.updatedAt ? local.updatedAt : s.updatedAt,
+        updatedAt: local && local.updatedAt > s.updatedAt ? local.updatedAt : s.updatedAt,
         hasBoard: Boolean(local),
         widgetCount: local?.widgetCount ?? 0,
         permissionMode: local?.permissionMode ?? 'auto',
-        pluginId: local?.pluginId ?? null,
       });
     }
 
-    // Merge local boards not returned by session/list (e.g. agents without list capability)
     for (const entry of Object.values(index)) {
-      if (entry.agentId !== agentId || entry.pluginId) continue;
+      if (entry.agentId !== agentId) continue;
       const sid = entry.sessionId || entry.boardId;
       if (sessionMap.has(sid)) continue;
       sessionMap.set(sid, {
@@ -638,11 +630,9 @@ export async function startOpenBoardServer(
         hasBoard: true,
         widgetCount: entry.widgetCount,
         permissionMode: entry.permissionMode,
-        pluginId: entry.pluginId,
       });
     }
 
-    // Group by project cwd
     const groupMap = new Map<string, ProjectSessionGroup>();
     for (const item of sessionMap.values()) {
       const normalizedCwd = path.resolve(item.cwd || process.cwd());
@@ -657,9 +647,7 @@ export async function startOpenBoardServer(
         groupMap.set(normalizedCwd, grp);
       }
       grp.sessions.push({ ...item, cwd: normalizedCwd });
-      if (item.updatedAt > grp.latestUpdatedAt) {
-        grp.latestUpdatedAt = item.updatedAt;
-      }
+      if (item.updatedAt > grp.latestUpdatedAt) grp.latestUpdatedAt = item.updatedAt;
     }
 
     const projects = Array.from(groupMap.values())
@@ -688,7 +676,6 @@ export async function startOpenBoardServer(
       try {
         stat = await fs.stat(candidate);
       } catch {
-        // SPA history fallback for non-asset routes
         if (!path.extname(rel)) {
           candidate = path.join(webDistDir, 'index.html');
           stat = await fs.stat(candidate);
@@ -697,16 +684,13 @@ export async function startOpenBoardServer(
         }
       }
 
-      if (stat.isDirectory()) {
-        candidate = path.join(candidate, 'index.html');
-      }
+      if (stat.isDirectory()) candidate = path.join(candidate, 'index.html');
 
       const data = await fs.readFile(candidate);
       const ext = path.extname(candidate).toLowerCase();
-      const isHtml = ext === '.html';
       res.writeHead(200, {
         'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream',
-        'Cache-Control': isHtml ? 'no-cache' : 'public, max-age=31536000, immutable',
+        'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
       });
       res.end(data);
       return true;
@@ -721,13 +705,11 @@ export async function startOpenBoardServer(
     const pathname = url.pathname;
 
     try {
-      // Embedded Streamable HTTP MCP endpoint
       if (pathname === '/mcp' || pathname === '/mcp/') {
         await mcpServer.handleHttpRequest(req, res);
         return;
       }
 
-      // Health
       if (method === 'GET' && pathname === '/api/health') {
         let webDistAvailable = false;
         try {
@@ -739,7 +721,7 @@ export async function startOpenBoardServer(
         const payload: HealthResponse = {
           ok: true,
           name: appName,
-          version: '0.2.0',
+          version: '0.3.0',
           dataDir,
           port: boundPort,
           webDistAvailable,
@@ -756,7 +738,6 @@ export async function startOpenBoardServer(
         return;
       }
 
-      // Settings
       if (method === 'GET' && pathname === '/api/settings') {
         sendJson(res, 200, await store.loadSettings());
         return;
@@ -767,7 +748,6 @@ export async function startOpenBoardServer(
         return;
       }
 
-      // Dispatch downstream app extension routes (e.g. /api/vault/*)
       if (pathname.startsWith('/api/')) {
         const handled = await extensions.dispatchRoute({
           req,
@@ -782,13 +762,18 @@ export async function startOpenBoardServer(
         if (handled) return;
       }
 
-      // ACP Agents list
       if (method === 'GET' && pathname === '/api/agents') {
         sendJson(res, 200, { agents: acpRuntime.listProfiles() });
         return;
       }
 
-      // ACP Agent sessions grouped by project cwd
+      if (method === 'POST' && pathname === '/api/agents/discover') {
+        const latestCfg = await store.loadConfig();
+        const refreshed = acpRuntime.refreshProfiles(mergeAgentProfiles(latestCfg.agents));
+        sendJson(res, 200, { agents: refreshed });
+        return;
+      }
+
       const agentSessionsMatch = pathname.match(/^\/api\/agents\/([^/]+)\/sessions$/);
       if (agentSessionsMatch && method === 'GET') {
         const agentId = decodeURIComponent(agentSessionsMatch[1]);
@@ -796,7 +781,6 @@ export async function startOpenBoardServer(
         return;
       }
 
-      // Create new freeform ACP session + whiteboard
       if (method === 'POST' && pathname === '/api/sessions/create') {
         const body = await readJsonBody<CreateSessionBoardRequest>(req);
         const settings = await store.loadSettings();
@@ -813,25 +797,15 @@ export async function startOpenBoardServer(
             ? body.permissionMode
             : settings.defaultPermissionMode;
 
-        let sessionId: string;
-        if (conn.profile.installed) {
-          sessionId = await conn.createSession({ cwd, permissionMode });
-        } else {
-          sessionId = `local_${crypto.randomBytes(6).toString('hex')}`;
-        }
+        const sessionId = conn.profile.installed
+          ? await conn.createSession({ cwd, permissionMode })
+          : `local_${crypto.randomBytes(6).toString('hex')}`;
 
         const boardId = makeSessionBoardId(agentId, sessionId);
         const title = body.title?.trim() || `${path.basename(cwd) || '项目'} 白板`;
         const board = await store.mutateBoard(
           boardId,
-          (curr) => ({
-            ...curr,
-            title,
-            agentId,
-            sessionId,
-            cwd,
-            permissionMode,
-          }),
+          (curr) => ({ ...curr, title, agentId, sessionId, cwd, permissionMode }),
           { title, agentId, sessionId, cwd, permissionMode },
         );
         conn.bindSessionMeta(sessionId, { boardId, roomKey: boardId, cwd, permissionMode });
@@ -839,7 +813,6 @@ export async function startOpenBoardServer(
         return;
       }
 
-      // Open (attach whiteboard to) an existing ACP session & hydrate history if fresh
       if (method === 'POST' && pathname === '/api/sessions/open') {
         const body = await readJsonBody<OpenSessionBoardRequest>(req);
         const agentId = body.agentId?.trim();
@@ -867,27 +840,25 @@ export async function startOpenBoardServer(
             : [];
           board = await store.mutateBoard(
             boardId,
-            (curr) => {
-              const widgets = curr.widgets.map((w) => {
-                if (w.type !== 'ai-chat') return w;
-                return {
-                  ...w,
-                  data: {
-                    ...w.data,
-                    messages: history.length > 0 ? history : w.data.messages,
-                  },
-                };
-              });
-              return {
-                ...curr,
-                title: body.title?.trim() || curr.title || '白板会话',
-                agentId,
-                sessionId,
-                cwd,
-                permissionMode: settings.defaultPermissionMode,
-                widgets,
-              };
-            },
+            (curr) => ({
+              ...curr,
+              title: body.title?.trim() || curr.title || '白板会话',
+              agentId,
+              sessionId,
+              cwd,
+              permissionMode: settings.defaultPermissionMode,
+              widgets: curr.widgets.map((w) =>
+                w.type === 'ai-chat'
+                  ? {
+                      ...w,
+                      data: {
+                        ...w.data,
+                        messages: history.length > 0 ? history : w.data.messages,
+                      },
+                    }
+                  : w,
+              ),
+            }),
             {
               title: body.title?.trim() || '白板会话',
               agentId,
@@ -904,18 +875,157 @@ export async function startOpenBoardServer(
           cwd: board.cwd || cwd,
           permissionMode: board.permissionMode ?? settings.defaultPermissionMode,
         });
-
         sendJson(res, 200, { boardId, sessionId, board });
         return;
       }
 
-      // Generic Board CRUD: GET/PUT/DELETE /api/boards/:boardId
+      // Global Widget Library routes
+      if (method === 'GET' && pathname === '/api/widgets/library') {
+        sendJson(res, 200, { widgets: await widgets.listLibraryManifests() });
+        return;
+      }
+
+      const libBundleMatch = pathname.match(/^\/api\/widgets\/library\/([^/]+)\/bundle\.mjs$/);
+      if (libBundleMatch && method === 'GET') {
+        const type = decodeURIComponent(libBundleMatch[1]);
+        const compiled = await widgets.readCompiledBundle(type);
+        if (!compiled) {
+          sendError(res, 404, `未找到组件库组件：${type}`);
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        });
+        res.end(compiled.bundle);
+        return;
+      }
+
+      const libWidgetMatch = pathname.match(/^\/api\/widgets\/library\/([^/]+)$/);
+      if (libWidgetMatch) {
+        const type = decodeURIComponent(libWidgetMatch[1]);
+        if (method === 'GET') {
+          const def = await widgets.getDefinition(type);
+          if (!def || def.scope !== 'library') {
+            sendError(res, 404, `未找到组件库组件：${type}`);
+            return;
+          }
+          sendJson(res, 200, { widget: def });
+          return;
+        }
+        if (method === 'DELETE') {
+          const deleted = await widgets.deleteLibraryWidget(type);
+          if (!deleted) {
+            sendError(res, 404, `未找到组件库组件：${type}`);
+            return;
+          }
+          broadcastAll({
+            type: 'widget_registry_changed',
+            roomKey: 'global',
+            widgetType: type,
+            scope: 'library',
+          });
+          sendJson(res, 200, { ok: true, type });
+          return;
+        }
+      }
+
+      // Board-scoped Widget routes
+      const boardWidgetsMatch = pathname.match(/^\/api\/boards\/([^/]+)\/widgets$/);
+      if (boardWidgetsMatch && method === 'GET') {
+        const boardId = decodeURIComponent(boardWidgetsMatch[1]);
+        sendJson(res, 200, { widgets: await widgets.listManifests(boardId) });
+        return;
+      }
+
+      const boardWidgetBundleMatch = pathname.match(
+        /^\/api\/boards\/([^/]+)\/widgets\/([^/]+)\/bundle\.mjs$/,
+      );
+      if (boardWidgetBundleMatch && method === 'GET') {
+        const boardId = decodeURIComponent(boardWidgetBundleMatch[1]);
+        const type = decodeURIComponent(boardWidgetBundleMatch[2]);
+        const compiled = await widgets.readCompiledBundle(type, boardId);
+        if (!compiled) {
+          sendError(res, 404, `未找到组件源码：${type}`);
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Cache-Control': 'no-cache',
+        });
+        res.end(compiled.bundle);
+        return;
+      }
+
+      const boardWidgetDefMatch = pathname.match(
+        /^\/api\/boards\/([^/]+)\/widgets\/([^/]+)\/definition$/,
+      );
+      if (boardWidgetDefMatch) {
+        const boardId = decodeURIComponent(boardWidgetDefMatch[1]);
+        const type = decodeURIComponent(boardWidgetDefMatch[2]);
+        if (method === 'GET') {
+          const def = await widgets.getDefinition(type, boardId);
+          if (!def) {
+            sendError(res, 404, `未找到组件定义：${type}`);
+            return;
+          }
+          sendJson(res, 200, { widget: def });
+          return;
+        }
+        if (method === 'DELETE') {
+          const deleted = await widgets.deleteBoardWidget(boardId, type);
+          if (!deleted) {
+            sendError(res, 404, `未找到本白板临时组件：${type}`);
+            return;
+          }
+          broadcast(boardId, {
+            type: 'widget_registry_changed',
+            roomKey: boardId,
+            widgetType: type,
+            scope: 'board',
+          });
+          sendJson(res, 200, { ok: true, type });
+          return;
+        }
+      }
+
+      const boardWidgetPromoteMatch = pathname.match(
+        /^\/api\/boards\/([^/]+)\/widgets\/([^/]+)\/promote$/,
+      );
+      if (boardWidgetPromoteMatch && method === 'POST') {
+        const boardId = decodeURIComponent(boardWidgetPromoteMatch[1]);
+        const type = decodeURIComponent(boardWidgetPromoteMatch[2]);
+        const body = await readJsonBody<PromoteWidgetRequest>(req);
+        const promoted = await widgets.promoteToLibrary(boardId, type, body);
+
+        if (promoted.manifest.type !== promoted.previousType) {
+          const updatedBoard = await store.mutateBoard(boardId, (curr) => ({
+            ...curr,
+            widgets: curr.widgets.map((w): typeof w =>
+              w.type === promoted.previousType
+                ? ({ ...w, type: promoted.manifest.type } as typeof w)
+                : w,
+            ),
+          }));
+          broadcast(boardId, { type: 'board_patch', roomKey: boardId, board: updatedBoard });
+        }
+
+        broadcastAll({
+          type: 'widget_registry_changed',
+          roomKey: 'global',
+          widgetType: promoted.manifest.type,
+          scope: 'library',
+        });
+        sendJson(res, 200, { ok: true, widget: promoted.manifest });
+        return;
+      }
+
+      // Generic Board CRUD
       const boardMatch = pathname.match(/^\/api\/boards\/([^/]+)$/);
       if (boardMatch) {
         const boardId = decodeURIComponent(boardMatch[1]);
         if (method === 'GET') {
-          const board = await store.loadBoard(boardId);
-          sendJson(res, 200, { board });
+          sendJson(res, 200, { board: await store.loadBoard(boardId) });
           return;
         }
         if (method === 'PUT') {
@@ -928,7 +1038,7 @@ export async function startOpenBoardServer(
                   .getConnection(updated.agentId)
                   .updateSessionPermissionMode(updated.sessionId, patch.permissionMode);
               } catch {
-                // ignore if agent not connected
+                // Ignore if agent is not connected
               }
             }
             broadcast(boardId, { type: 'board_patch', roomKey: boardId, board: updated });
@@ -949,7 +1059,6 @@ export async function startOpenBoardServer(
         }
       }
 
-      // Board Intent: POST /api/boards/:boardId/intent
       const boardIntentMatch = pathname.match(/^\/api\/boards\/([^/]+)\/intent$/);
       if (boardIntentMatch && method === 'POST') {
         const boardId = decodeURIComponent(boardIntentMatch[1]);
@@ -972,7 +1081,6 @@ export async function startOpenBoardServer(
         return;
       }
 
-      // Board Cancel Turn: POST /api/boards/:boardId/cancel
       const boardCancelMatch = pathname.match(/^\/api\/boards\/([^/]+)\/cancel$/);
       if (boardCancelMatch && method === 'POST') {
         const boardId = decodeURIComponent(boardCancelMatch[1]);
@@ -984,52 +1092,6 @@ export async function startOpenBoardServer(
         return;
       }
 
-      // Interactive Widget Telemetry: POST /api/boards/:boardId/telemetry
-      const boardTelemetryMatch = pathname.match(/^\/api\/boards\/([^/]+)\/telemetry$/);
-      if (boardTelemetryMatch && method === 'POST') {
-        const boardId = decodeURIComponent(boardTelemetryMatch[1]);
-        const body = await readJsonBody<WidgetTelemetryRequest>(req);
-        const updated = await store.mutateBoard(boardId, (board) => ({
-          ...board,
-          widgets: board.widgets.map((w) => {
-            if (w.id !== body.widgetId || w.type !== 'interactive-web') return w;
-            return {
-              ...w,
-              updatedAt: new Date().toISOString(),
-              data: {
-                ...w.data,
-                telemetry: body.state,
-                telemetryUpdatedAt: new Date().toISOString(),
-              },
-            };
-          }),
-        }));
-        broadcast(boardId, { type: 'board_patch', roomKey: boardId, board: updated });
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-
-      // Interactive Widget HTML (strict CSP sandbox): GET /api/boards/:boardId/widgets/:widgetId/html
-      const widgetHtmlMatch = pathname.match(/^\/api\/boards\/([^/]+)\/widgets\/([^/]+)\/html$/);
-      if (widgetHtmlMatch && method === 'GET') {
-        const boardId = decodeURIComponent(widgetHtmlMatch[1]);
-        const widgetId = decodeURIComponent(widgetHtmlMatch[2]);
-        const rawHtml = await store.readWidgetHtml(boardId, widgetId);
-        if (!rawHtml) {
-          sendError(res, 404, '未找到交互组件 HTML');
-          return;
-        }
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-cache',
-          'Content-Security-Policy':
-            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;",
-        });
-        res.end(injectWidgetBridge(rawHtml));
-        return;
-      }
-
-      // Board Read-only File Listing & Preview (scoped strictly inside board cwd)
       const boardFilesMatch = pathname.match(/^\/api\/boards\/([^/]+)\/files$/);
       if (boardFilesMatch && method === 'GET') {
         const boardId = decodeURIComponent(boardFilesMatch[1]);
@@ -1038,27 +1100,27 @@ export async function startOpenBoardServer(
         if (relPath) {
           const start = url.searchParams.get('startLine');
           const end = url.searchParams.get('endLine');
-          const fileData = await readWorkspaceFile(
-            cwd,
-            relPath,
-            start ? Number(start) : undefined,
-            end ? Number(end) : undefined,
+          sendJson(
+            res,
+            200,
+            await readWorkspaceFile(
+              cwd,
+              relPath,
+              start ? Number(start) : undefined,
+              end ? Number(end) : undefined,
+            ),
           );
-          sendJson(res, 200, fileData);
         } else {
-          const dir = url.searchParams.get('dir') ?? '';
-          sendJson(res, 200, await listWorkspaceFiles(cwd, dir));
+          sendJson(res, 200, await listWorkspaceFiles(cwd, url.searchParams.get('dir') ?? ''));
         }
         return;
       }
 
-      // Permission Resolve: POST /api/permissions/:requestId
       const permMatch = pathname.match(/^\/api\/permissions\/([^/]+)$/);
       if (permMatch && method === 'POST') {
         const requestId = decodeURIComponent(permMatch[1]);
         const body = await readJsonBody<PermissionResolveRequest>(req);
-        const resolved = acpRuntime.resolvePermission(requestId, body);
-        if (!resolved) {
+        if (!acpRuntime.resolvePermission(requestId, body)) {
           sendError(res, 404, '该权限请求已过期或已处理');
           return;
         }
@@ -1066,7 +1128,6 @@ export async function startOpenBoardServer(
         return;
       }
 
-      // Static Web UI (GET / HEAD) — never shadow unmatched /api/* or /mcp routes with index.html
       if (
         (method === 'GET' || method === 'HEAD') &&
         !pathname.startsWith('/api/') &&
@@ -1078,12 +1139,10 @@ export async function startOpenBoardServer(
 
       sendError(res, 404, `Not found: ${method} ${pathname}`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      sendError(res, 500, msg);
+      sendError(res, 500, err instanceof Error ? err.message : String(err));
     }
   });
 
-  // WebSocket server at /ws
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
@@ -1126,9 +1185,7 @@ export async function startOpenBoardServer(
 
     ws.on('close', () => {
       allClients.delete(ws);
-      for (const key of subscribed) {
-        roomClients.get(key)?.delete(ws);
-      }
+      for (const key of subscribed) roomClients.get(key)?.delete(ws);
     });
   });
 
@@ -1136,9 +1193,7 @@ export async function startOpenBoardServer(
     server.once('error', reject);
     server.listen(configuredPort, host, () => {
       const addr = server.address();
-      if (addr && typeof addr === 'object') {
-        boundPort = addr.port;
-      }
+      if (addr && typeof addr === 'object') boundPort = addr.port;
       resolve();
     });
   });
@@ -1150,7 +1205,7 @@ export async function startOpenBoardServer(
       try {
         ws.close();
       } catch {
-        // ignore
+        // Ignore already-closed sockets
       }
     }
     await new Promise<void>((resolve) => wss.close(() => resolve()));
@@ -1164,6 +1219,7 @@ export async function startOpenBoardServer(
     port: boundPort,
     dataDir,
     store,
+    widgets,
     acpRuntime,
     mcpServer,
     extensions,

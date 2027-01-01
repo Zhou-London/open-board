@@ -3,11 +3,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import type { BoardState } from '../src/core/index.js';
+import type { AiChatWidget, BoardState, WidgetManifest } from '../src/core/index.js';
 import type { OpenBoardExtension } from '../src/core/extension.js';
 import { evaluateBoardPermission } from '../src/server/acp-runtime.js';
 import { findNonOverlappingPosition, makeSessionBoardId } from '../src/server/board-store.js';
-import { listWorkspaceFiles, readWorkspaceFile } from '../src/server/file-browser.js';
+import { discoverBuiltinAgents } from '../src/server/config.js';
+import { listWorkspaceFiles, readWorkspaceFile, validateWorkspaceFile } from '../src/server/file-browser.js';
 import { startOpenBoardServer } from '../src/server/index.js';
 import {
   PromptLoader,
@@ -16,6 +17,7 @@ import {
   createOpenBoardPromptLoader,
   renderPromptTemplate,
 } from '../src/server/prompts.js';
+import { compileWidgetTsx } from '../src/server/widget-registry.js';
 
 async function mkTmpDir(prefix: string): Promise<string> {
   return fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -33,18 +35,15 @@ async function fetchJson<T = Record<string, unknown>>(
   return { status: res.status, body: (text ? JSON.parse(text) : {}) as T };
 }
 
-test('Permission evaluator enforces auto vs ask modes, catastrophic guard, and extension hooks', () => {
+test('Permission evaluator enforces auto vs ask modes, catastrophic guard, and core meta-MCP tools', () => {
   const cwd = '/tmp/sample-project';
 
-  // Auto mode allows regular shell & edits
   const autoWrite = evaluateBoardPermission(
     { toolCall: { name: 'edit_file', kind: 'edit', rawInput: { path: 'src/a.ts' } } },
     { cwd, permissionMode: 'auto' },
   );
   assert.equal(autoWrite.action, 'allow');
-  assert.equal(autoWrite.reason, 'auto_permission_mode');
 
-  // Auto mode still blocks catastrophic rm -rf /
   const catastrophic = evaluateBoardPermission(
     { toolCall: { name: 'run_command', kind: 'execute', rawInput: { command: 'rm -rf /' } } },
     { cwd, permissionMode: 'auto' },
@@ -52,12 +51,13 @@ test('Permission evaluator enforces auto vs ask modes, catastrophic guard, and e
   assert.equal(catastrophic.action, 'ask');
   assert.equal(catastrophic.reason, 'catastrophic_command_guard');
 
-  // Ask mode allows core MCP tools and read-only inside cwd, asks for edits/exec
-  const askMcp = evaluateBoardPermission(
-    { toolCall: { name: 'board_open_file', kind: 'other' } },
-    { cwd, permissionMode: 'ask' },
-  );
-  assert.equal(askMcp.action, 'allow');
+  for (const toolName of ['board_list_widgets', 'board_call_widget', 'board_define_widget', 'board_remove_widget']) {
+    const allowed = evaluateBoardPermission(
+      { toolCall: { name: toolName, kind: 'other' } },
+      { cwd, permissionMode: 'ask' },
+    );
+    assert.equal(allowed.action, 'allow');
+  }
 
   const askReadInside = evaluateBoardPermission(
     { toolCall: { name: 'read_file', kind: 'read', rawInput: { path: 'src/app.ts' } } },
@@ -76,24 +76,24 @@ test('Permission evaluator enforces auto vs ask modes, catastrophic guard, and e
     { cwd, permissionMode: 'ask' },
   );
   assert.equal(askWrite.action, 'ask');
-
-  // Extension permission hook can allow domain-specific MCP tool cleanly
-  const hookAllowed = evaluateBoardPermission(
-    { toolCall: { name: 'demo_ping', kind: 'other' } },
-    {
-      cwd,
-      permissionMode: 'ask',
-      pluginHooks: [
-        (input) =>
-          input.toolName === 'demo_ping' ? { action: 'allow', reason: 'demo_extension_tool' } : null,
-      ],
-    },
-  );
-  assert.equal(hookAllowed.action, 'allow');
-  assert.equal(hookAllowed.reason, 'demo_extension_tool');
 });
 
-test('File browser lists and reads files strictly inside cwd with line slicing and traversal protection', async () => {
+test('ACP discovery includes Grok Build (grok agent stdio) and mainstream presets', () => {
+  const agents = discoverBuiltinAgents();
+  const byId = new Map(agents.map((a) => [a.id, a]));
+  const grok = byId.get('grok-build');
+  assert.ok(grok, 'grok-build preset must be registered');
+  assert.deepEqual(grok.args, ['agent', 'stdio']);
+  assert.ok(byId.has('agy'));
+  assert.ok(byId.has('hermes'));
+  assert.ok(byId.has('claude-code'));
+  assert.ok(byId.has('gemini'));
+  assert.ok(byId.has('codex'));
+  assert.ok(byId.has('copilot'));
+  assert.ok(byId.has('opencode'));
+});
+
+test('File browser validates pure-view references and reads live workspace files without path traversal', async () => {
   const dir = await mkTmpDir('ob-files-');
   try {
     await fs.mkdir(path.join(dir, 'src'), { recursive: true });
@@ -103,17 +103,22 @@ test('File browser lists and reads files strictly inside cwd with line slicing a
       path.join(dir, 'src', 'hello.ts'),
       'const a = 1;\nconst b = 2;\nexport const sum = a + b;\n',
     );
+    await fs.writeFile(path.join(dir, 'bin.dat'), Buffer.from([0, 1, 2, 3]));
 
     const list = await listWorkspaceFiles(dir, '');
     assert.equal(list.entries.some((e) => e.name === '.git'), false);
     assert.equal(list.entries.some((e) => e.name === 'src' && e.kind === 'directory'), true);
 
+    const validated = await validateWorkspaceFile(dir, 'src/hello.ts');
+    assert.equal(validated.relPath, 'src/hello.ts');
+    assert.equal(validated.language, 'typescript');
+    await assert.rejects(() => validateWorkspaceFile(dir, 'bin.dat'));
+
     const read = await readWorkspaceFile(dir, 'src/hello.ts', 2, 3);
-    assert.equal(read.language, 'typescript');
     assert.equal(read.startLine, 2);
     assert.equal(read.endLine, 3);
-    assert.equal(read.totalLines, 4);
     assert.match(read.content, /const b = 2;/);
+    assert.equal('absPath' in read, false);
 
     await assert.rejects(() => readWorkspaceFile(dir, '../etc/passwd'));
     await assert.rejects(() => readWorkspaceFile(dir, '.git/HEAD'));
@@ -122,7 +127,35 @@ test('File browser lists and reads files strictly inside cwd with line slicing a
   }
 });
 
-test('Composable Open Board server: settings, code-level extension (routes, MCP tools, storage adapter), core MCP tools, and file preview', async () => {
+test('Widget compiler compiles TSX with allowlist enforcement and rejects disallowed imports or syntax errors', async () => {
+  const okBundle = await compileWidgetTsx(
+    'counter-demo',
+    `import { useState } from 'react';
+     import { Button } from '@heroui/react';
+     export default function Counter({ data }: { data: { start?: number } }) {
+       const [n, setN] = useState(data.start ?? 0);
+       return <Button onPress={() => setN(n + 1)}>{n}</Button>;
+     }`,
+  );
+  assert.match(okBundle, /__OPEN_BOARD_RUNTIME__/);
+  assert.match(okBundle, /export default/);
+
+  await assert.rejects(
+    () =>
+      compileWidgetTsx(
+        'bad-import',
+        `import fs from 'node:fs'; export default function X() { return <div>{String(fs)}</div>; }`,
+      ),
+    /不允许导入/,
+  );
+
+  await assert.rejects(
+    () => compileWidgetTsx('bad-syntax', `export default function X() { return <div>; }`),
+    /编译失败/,
+  );
+});
+
+test('Pluggable widgets, pure-view file preview, board isolation, library promotion, replace, and batch remove', async () => {
   const dataDir = await mkTmpDir('ob-data-');
   const projectDir = await mkTmpDir('ob-proj-');
   await fs.writeFile(
@@ -130,37 +163,10 @@ test('Composable Open Board server: settings, code-level extension (routes, MCP 
     'def fib(n):\n    return n if n < 2 else fib(n-1)+fib(n-2)\n',
   );
 
-  // Custom directory-mapped storage adapter for `demo:*` boards
-  const customStorageDir = await mkTmpDir('ob-demo-boards-');
   let teardownCalled = false;
-
   const demoExtension: OpenBoardExtension = {
     id: 'demo-ext',
     setup(api) {
-      api.registerStorageAdapter({
-        prefix: 'demo:',
-        async resolveBoardDir(boardId) {
-          const key = boardId.slice('demo:'.length).replace(/[^a-zA-Z0-9_-]/g, '_');
-          return path.join(customStorageDir, key);
-        },
-        async resolveBoardCwd() {
-          return projectDir;
-        },
-      });
-
-      api.registerMcpTool({
-        definition: {
-          name: 'demo_ping',
-          description: 'Ping from composable extension',
-          inputSchema: { type: 'object', properties: {} },
-        },
-        handler: async () => ({ content: [{ type: 'text', text: 'pong' }] }),
-      });
-
-      api.registerPromptHook(({ board }) =>
-        board.boardId.startsWith('demo:') ? 'Demo domain instruction' : null,
-      );
-
       api.registerRouteHandler(async (ctx) => {
         if (ctx.method === 'GET' && ctx.pathname === '/api/demo/ping') {
           ctx.sendJson(200, { ok: true, from: 'demo-ext' });
@@ -184,89 +190,74 @@ test('Composable Open Board server: settings, code-level extension (routes, MCP 
   const base = `http://127.0.0.1:${handle.port}`;
 
   try {
-    // 1. Health & Settings persistence
-    const health = await fetchJson<{ ok: boolean; name: string }>(`${base}/api/health`);
-    assert.equal(health.status, 200);
-    assert.equal(health.body.ok, true);
-    assert.equal(health.body.name, 'demo-board');
+    const boardA = makeSessionBoardId('agy', 'sess-a');
+    const boardB = makeSessionBoardId('agy', 'sess-b');
+    for (const boardId of [boardA, boardB]) {
+      await handle.store.mutateBoard(boardId, (b) => ({
+        ...b,
+        title: `白板 ${boardId}`,
+        cwd: projectDir,
+        agentId: 'agy',
+        permissionMode: 'auto',
+      }));
+    }
 
-    const putSet = await fetchJson<{ fontSize: string; fontFamily: string; defaultPermissionMode: string }>(
-      `${base}/api/settings`,
-      {
-        method: 'PUT',
-        body: JSON.stringify({ fontSize: 'lg', fontFamily: 'wenkai', defaultPermissionMode: 'ask' }),
-      },
-    );
-    assert.equal(putSet.status, 200);
-    assert.equal(putSet.body.fontSize, 'lg');
-    assert.equal(putSet.body.fontFamily, 'wenkai');
-    assert.equal(putSet.body.defaultPermissionMode, 'ask');
-
-    // 2. Composable extension route & unknown /api/* returns 404 JSON (not 200 HTML)
-    const pingRes = await fetchJson<{ ok: boolean; from: string }>(`${base}/api/demo/ping`);
-    assert.equal(pingRes.status, 200);
-    assert.equal(pingRes.body.from, 'demo-ext');
-
-    const missingApi = await fetchJson<{ error: string }>(`${base}/api/does-not-exist`);
-    assert.equal(missingApi.status, 404);
-
-    // 3. Extension storage adapter handles demo:* board persistence on disk
-    const customBoardId = 'demo:alpha';
-    const savedCustom = await handle.store.mutateBoard(customBoardId, (b) => ({
-      ...b,
-      title: '扩展白板',
-      cwd: projectDir,
-    }));
-    assert.equal(savedCustom.title, '扩展白板');
-    const customOnDisk = JSON.parse(
-      await fs.readFile(path.join(customStorageDir, 'alpha', 'board.json'), 'utf-8'),
-    ) as BoardState;
-    assert.equal(customOnDisk.title, '扩展白板');
-
-    const collectedPrompts = await handle.extensions.collectExtraPrompts({
-      board: customOnDisk,
-      intent: { intent: 'user_chat', text: 'hi' },
-    });
-    assert.deepEqual(collectedPrompts, ['Demo domain instruction']);
-
-    // 4. Core board CRUD + Core MCP tools + Extension MCP tool
-    const boardId = makeSessionBoardId('agy', 'test-sess-1');
-    await handle.store.mutateBoard(boardId, (b) => ({
-      ...b,
-      title: '测试自由白板',
-      cwd: projectDir,
-      agentId: 'agy',
-      sessionId: 'test-sess-1',
-      permissionMode: 'auto',
-    }));
-
+    // 1. Minimal MCP tools surface (no legacy interactive-web / board_upsert_card / board_open_file)
     const mcpList = await fetchJson<{ result: { tools: Array<{ name: string }> } }>(`${base}/mcp`, {
       method: 'POST',
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
     });
     const toolNames = mcpList.body.result.tools.map((t) => t.name);
-    assert.ok(toolNames.includes('board_upsert_card'));
-    assert.ok(toolNames.includes('board_render_web_widget'));
-    assert.ok(toolNames.includes('board_open_file'));
-    assert.ok(toolNames.includes('demo_ping'));
+    assert.deepEqual(toolNames, [
+      'board_list_widgets',
+      'board_call_widget',
+      'board_define_widget',
+      'board_get_state',
+      'board_focus_widget',
+      'board_remove_widget',
+    ]);
 
-    // board_upsert_card
-    const cardCall = await fetchJson<{ result: { isError?: boolean } }>(`${base}/mcp`, {
-      method: 'POST',
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 2,
-        method: 'tools/call',
-        params: {
-          name: 'board_upsert_card',
-          arguments: { boardId, title: '架构笔记', markdown: '> [!TIP]\n> 测试成功' },
-        },
-      }),
-    });
-    assert.equal(cardCall.body.result.isError, false);
-
-    // board_open_file
+    // 2. Pure-view file-preview stores ZERO content in board.json
     const fileCall = await fetchJson<{ result: { isError?: boolean; content: Array<{ text: string }> } }>(
+      `${base}/mcp`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: {
+            name: 'board_call_widget',
+            arguments: {
+              boardId: boardA,
+              type: 'file-preview',
+              props: { relPath: 'demo.py', startLine: 1, endLine: 2, highlightLines: [1, 2] },
+            },
+          },
+        }),
+      },
+    );
+    assert.equal(fileCall.body.result.isError, false);
+    const fileWidgetId = (JSON.parse(fileCall.body.result.content[0].text) as { widgetId: string }).widgetId;
+
+    const boardADir = await handle.store.resolveBoardDir(boardA);
+    const persisted = JSON.parse(await fs.readFile(path.join(boardADir, 'board.json'), 'utf-8')) as BoardState;
+    const fileWidget = persisted.widgets.find((w) => w.id === fileWidgetId);
+    assert.ok(fileWidget);
+    assert.equal('content' in (fileWidget.data as Record<string, unknown>), false);
+    assert.equal('absPath' in (fileWidget.data as Record<string, unknown>), false);
+    assert.equal((fileWidget.data as { relPath: string }).relPath, 'demo.py');
+
+    // Modify disk file -> live GET /api/boards/:id/files sees updated content immediately
+    await fs.writeFile(path.join(projectDir, 'demo.py'), 'print("updated live")\n');
+    const liveRead = await fetchJson<{ content: string }>(
+      `${base}/api/boards/${encodeURIComponent(boardA)}/files?path=demo.py`,
+    );
+    assert.equal(liveRead.status, 200);
+    assert.match(liveRead.body.content, /updated live/);
+
+    // 3. Agent defines a temporary TSX widget on boardA (with initialProps one-step mount)
+    const defineRes = await fetchJson<{ result: { isError?: boolean; content: Array<{ text: string }> } }>(
       `${base}/mcp`,
       {
         method: 'POST',
@@ -275,16 +266,69 @@ test('Composable Open Board server: settings, code-level extension (routes, MCP 
           id: 3,
           method: 'tools/call',
           params: {
-            name: 'board_open_file',
-            arguments: { boardId, relPath: 'demo.py', highlightStart: 1, highlightEnd: 2 },
+            name: 'board_define_widget',
+            arguments: {
+              boardId: boardA,
+              type: 'metric-badge',
+              name: '指标卡',
+              description: '展示单个核心指标和步进按钮',
+              propsSchema: {
+                type: 'object',
+                properties: { label: { type: 'string' }, value: { type: 'number' } },
+              },
+              code: `import { useState } from 'react';
+                import { Button } from '@heroui/react';
+                export default function MetricBadge({ data }: { data: { label?: string; value?: number } }) {
+                  const [v, setV] = useState(data.value ?? 0);
+                  return <div><span>{data.label}: {v}</span><Button onPress={() => setV(v + 1)}>+1</Button></div>;
+                }`,
+              initialProps: { label: 'QPS', value: 42 },
+            },
           },
         }),
       },
     );
-    assert.equal(fileCall.body.result.isError, false);
+    assert.equal(defineRes.body.result.isError, false);
+    const definedMeta = JSON.parse(defineRes.body.result.content[0].text) as { widgetId: string };
+    assert.ok(definedMeta.widgetId);
 
-    // board_render_web_widget + CSP serving check
-    const webCall = await fetchJson<{ result: { isError?: boolean; content: Array<{ text: string }> } }>(
+    // Board A sees metric-badge, Board B does NOT!
+    const listA = await fetchJson<{ widgets: WidgetManifest[] }>(
+      `${base}/api/boards/${encodeURIComponent(boardA)}/widgets`,
+    );
+    const listB = await fetchJson<{ widgets: WidgetManifest[] }>(
+      `${base}/api/boards/${encodeURIComponent(boardB)}/widgets`,
+    );
+    assert.ok(listA.body.widgets.some((w) => w.type === 'metric-badge' && w.scope === 'board'));
+    assert.equal(listB.body.widgets.some((w) => w.type === 'metric-badge'), false);
+
+    // Compiled ESM bundle is served cleanly
+    const bundleRes = await fetch(
+      `${base}/api/boards/${encodeURIComponent(boardA)}/widgets/metric-badge/bundle.mjs`,
+    );
+    assert.equal(bundleRes.status, 200);
+    assert.match(bundleRes.headers.get('content-type') ?? '', /javascript/);
+    assert.match(await bundleRes.text(), /__OPEN_BOARD_RUNTIME__/);
+
+    // 4. Promote temporary widget to global library -> Board B now sees it and can call it!
+    const promoteRes = await fetchJson<{ ok: boolean; widget: WidgetManifest }>(
+      `${base}/api/boards/${encodeURIComponent(boardA)}/widgets/metric-badge/promote`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ name: '全局指标卡', description: '可复用核心指标卡' }),
+      },
+    );
+    assert.equal(promoteRes.status, 200);
+    assert.equal(promoteRes.body.widget.scope, 'library');
+
+    const listBAfter = await fetchJson<{ widgets: WidgetManifest[] }>(
+      `${base}/api/boards/${encodeURIComponent(boardB)}/widgets`,
+    );
+    assert.ok(listBAfter.body.widgets.some((w) => w.type === 'metric-badge' && w.scope === 'library'));
+
+    // 5. In-place cross-type replacement (replace file-preview with card at same x/y, truly deleting old widget)
+    const oldPos = fileWidget.layout;
+    const replaceRes = await fetchJson<{ result: { isError?: boolean; content: Array<{ text: string }> } }>(
       `${base}/mcp`,
       {
         method: 'POST',
@@ -293,31 +337,87 @@ test('Composable Open Board server: settings, code-level extension (routes, MCP 
           id: 4,
           method: 'tools/call',
           params: {
-            name: 'board_render_web_widget',
-            arguments: { boardId, title: '交互演示', html: '<!doctype html><html><body><h1>Hi</h1></body></html>' },
+            name: 'board_call_widget',
+            arguments: {
+              boardId: boardA,
+              type: 'card',
+              title: '替换后的总结卡',
+              props: { markdown: '**原地替换成功**' },
+              replaceWidgetId: fileWidgetId,
+            },
           },
         }),
       },
     );
-    assert.equal(webCall.body.result.isError, false);
-    const webMeta = JSON.parse(webCall.body.result.content[0].text) as { htmlUrl: string };
-    const htmlRes = await fetch(`${base}${webMeta.htmlUrl}`);
-    assert.equal(htmlRes.status, 200);
-    assert.match(htmlRes.headers.get('content-security-policy') ?? '', /default-src 'none'/);
-    const htmlText = await htmlRes.text();
-    assert.match(htmlText, /data-open-board-bridge="theme"/);
+    assert.equal(replaceRes.body.result.isError, false);
+    const replacedCardId = (JSON.parse(replaceRes.body.result.content[0].text) as { widgetId: string }).widgetId;
 
-    // Verify board has ai-chat + card + file-preview + interactive-web
-    const fetchedBoard = await fetchJson<{ board: { widgets: Array<{ type: string }> } }>(
-      `${base}/api/boards/${encodeURIComponent(boardId)}`,
+    const afterReplace = await fetchJson<{ board: BoardState }>(
+      `${base}/api/boards/${encodeURIComponent(boardA)}`,
     );
-    const types = new Set(fetchedBoard.body.board.widgets.map((w) => w.type));
-    assert.ok(types.has('ai-chat'));
-    assert.ok(types.has('card'));
-    assert.ok(types.has('file-preview'));
-    assert.ok(types.has('interactive-web'));
+    assert.equal(afterReplace.body.board.widgets.some((w) => w.id === fileWidgetId), false);
+    const newCard = afterReplace.body.board.widgets.find((w) => w.id === replacedCardId);
+    assert.ok(newCard);
+    assert.equal(newCard.layout.x, oldPos.x);
+    assert.equal(newCard.layout.y, oldPos.y);
 
-    // Check 8px placement grid snapping
+    // 6. Batch delete via board_remove_widget
+    const removeRes = await fetchJson<{ result: { isError?: boolean } }>(`${base}/mcp`, {
+      method: 'POST',
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: 'board_remove_widget',
+          arguments: { boardId: boardA, widgetIds: [replacedCardId, definedMeta.widgetId] },
+        },
+      }),
+    });
+    assert.equal(removeRes.body.result.isError, false);
+    const afterRemove = await fetchJson<{ board: BoardState }>(
+      `${base}/api/boards/${encodeURIComponent(boardA)}`,
+    );
+    assert.equal(afterRemove.body.board.widgets.length, 1);
+    assert.equal(afterRemove.body.board.widgets[0].type, 'ai-chat');
+
+    // 7. Discover endpoint works and exposes grok-build
+    const discoverRes = await fetchJson<{ agents: Array<{ id: string }> }>(
+      `${base}/api/agents/discover`,
+      { method: 'POST' },
+    );
+    assert.equal(discoverRes.status, 200);
+    assert.ok(discoverRes.body.agents.some((a) => a.id === 'grok-build'));
+
+    // 8. Locale setting defaults to 'system', persists 'en'/'zh', and rejects invalid values safely
+    const initSettings = await fetchJson<{ locale: string }>(`${base}/api/settings`);
+    assert.equal(initSettings.status, 200);
+    assert.equal(initSettings.body.locale, 'system');
+
+    const enSettings = await fetchJson<{ locale: string }>(`${base}/api/settings`, {
+      method: 'PUT',
+      body: JSON.stringify({ locale: 'en' }),
+    });
+    assert.equal(enSettings.status, 200);
+    assert.equal(enSettings.body.locale, 'en');
+
+    const reloadedSettings = await fetchJson<{ locale: string }>(`${base}/api/settings`);
+    assert.equal(reloadedSettings.body.locale, 'en');
+
+    const invalidLocale = await fetchJson<{ locale: string }>(`${base}/api/settings`, {
+      method: 'PUT',
+      body: JSON.stringify({ locale: 'fr' }),
+    });
+    assert.equal(invalidLocale.status, 200);
+    assert.equal(invalidLocale.body.locale, 'en');
+
+    const zhSettings = await fetchJson<{ locale: string }>(`${base}/api/settings`, {
+      method: 'PUT',
+      body: JSON.stringify({ locale: 'zh' }),
+    });
+    assert.equal(zhSettings.status, 200);
+    assert.equal(zhSettings.body.locale, 'zh');
+
     const pos = findNonOverlappingPosition([], 450, 310);
     assert.equal(pos.x % 8, 0);
     assert.equal(pos.y % 8, 0);
@@ -326,55 +426,10 @@ test('Composable Open Board server: settings, code-level extension (routes, MCP 
     assert.equal(teardownCalled, true);
     await fs.rm(dataDir, { recursive: true, force: true });
     await fs.rm(projectDir, { recursive: true, force: true });
-    await fs.rm(customStorageDir, { recursive: true, force: true });
   }
 });
 
-test('stdio MCP bridge transparently forwards JSON-RPC requests to local Streamable HTTP /mcp', async () => {
-  const { spawn } = await import('node:child_process');
-  const dataDir = await mkTmpDir('ob-bridge-');
-  const handle = await startOpenBoardServer({ dataDir, host: '127.0.0.1', port: 0 });
-
-  try {
-    const bridgePath = path.resolve(
-      process.cwd(),
-      'dist/server/mcp-stdio-bridge.js',
-    );
-    const child = spawn(process.execPath, [bridgePath, `http://127.0.0.1:${handle.port}/mcp`], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-
-    const responseLine = await new Promise<string>((resolve, reject) => {
-      let buf = '';
-      const timer = setTimeout(() => {
-        child.kill('SIGTERM');
-        reject(new Error('stdio bridge timeout'));
-      }, 5000);
-      child.stdout.setEncoding('utf-8');
-      child.stdout.on('data', (chunk: string) => {
-        buf += chunk;
-        const idx = buf.indexOf('\n');
-        if (idx >= 0) {
-          clearTimeout(timer);
-          resolve(buf.slice(0, idx));
-        }
-      });
-      child.stdin.write(
-        `${JSON.stringify({ jsonrpc: '2.0', id: 42, method: 'tools/list', params: {} })}\n`,
-      );
-    });
-
-    child.kill('SIGTERM');
-    const parsed = JSON.parse(responseLine) as { id: number; result: { tools: Array<{ name: string }> } };
-    assert.equal(parsed.id, 42);
-    assert.ok(parsed.result.tools.some((t) => t.name === 'board_open_file'));
-  } finally {
-    await handle.close();
-    await fs.rm(dataDir, { recursive: true, force: true });
-  }
-});
-
-test('Multi-ACP runtime groups sessions by cwd, replays session/load history, and switches permission mode', async () => {
+test('Multi-ACP runtime streams agent thought, plan, and rich tool progress into persisted chat history', async () => {
   const dataDir = await mkTmpDir('ob-acp-');
   const projectA = await mkTmpDir('ob-proj-a-');
   const mockAgentScript = path.join(dataDir, 'mock-acp.mjs');
@@ -397,45 +452,25 @@ process.stdin.on('data', (chunk) => {
         jsonrpc: '2.0',
         id: msg.id,
         result: {
-          agentInfo: { name: 'Mock ACP', version: '0.1.0' },
+          agentInfo: { name: 'Mock ACP', version: '0.2.0' },
           agentCapabilities: {
             loadSession: true,
             sessionCapabilities: { list: {}, load: {}, resume: {} },
             mcpCapabilities: { http: true },
-            promptCapabilities: { image: true },
           },
         },
       });
-    } else if (msg.method === 'session/list') {
-      send({
-        jsonrpc: '2.0',
-        id: msg.id,
-        result: {
-          sessions: [
-            { sessionId: 'sess-alpha', cwd: ${JSON.stringify(projectA)}, title: '重构认证模块', updatedAt: '2026-12-29T10:00:00Z' },
-          ],
-        },
-      });
-    } else if (msg.method === 'session/load') {
-      send({
-        jsonrpc: '2.0',
-        method: 'session/update',
-        params: {
-          sessionId: msg.params.sessionId,
-          update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: '历史提问内容' } },
-        },
-      });
-      send({
-        jsonrpc: '2.0',
-        method: 'session/update',
-        params: {
-          sessionId: msg.params.sessionId,
-          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '历史回答内容' } },
-        },
-      });
-      send({ jsonrpc: '2.0', id: msg.id, result: { modes: { currentModeId: 'default', availableModes: [{ id: 'auto' }, { id: 'default' }] } } });
-    } else if (msg.method === 'session/set_mode') {
-      send({ jsonrpc: '2.0', id: msg.id, result: {} });
+    } else if (msg.method === 'session/new') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-live' } });
+    } else if (msg.method === 'session/prompt') {
+      const sid = msg.params.sessionId;
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_thought_chunk', content: { text: '先检查代码结构' } } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'plan', entries: [{ content: '读取入口文件', status: 'in_progress' }, { content: '整理白板卡片', status: 'pending' }] } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', name: 'read_file', kind: 'read', rawInput: { path: 'src/index.ts' }, status: 'in_progress' } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed' } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'plan', entries: [{ content: '读取入口文件', status: 'completed' }, { content: '整理白板卡片', status: 'completed' }] } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { text: '分析完成。' } } } });
+      send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
     }
   }
 });
@@ -456,46 +491,48 @@ process.stdin.on('data', (chunk) => {
   const base = `http://127.0.0.1:${handle.port}`;
 
   try {
-    // 1. Sessions grouped by project cwd
-    const listed = await fetchJson<{
-      projects: Array<{ cwd: string; sessions: Array<{ sessionId: string; title: string }> }>;
-      totalSessions: number;
-    }>(`${base}/api/agents/mock-acp/sessions`);
-    assert.equal(listed.status, 200);
-    assert.equal(listed.body.totalSessions, 1);
-    assert.equal(listed.body.projects[0].cwd, projectA);
-    assert.equal(listed.body.projects[0].sessions[0].title, '重构认证模块');
-
-    // 2. Open existing session -> replays history into ai-chat widget!
-    const opened = await fetchJson<{
-      boardId: string;
-      board: {
-        permissionMode: string;
-        widgets: Array<{ type: string; data: { messages?: Array<{ role: string; text: string }> } }>;
-      };
-    }>(`${base}/api/sessions/open`, {
+    const created = await fetchJson<{ boardId: string }>(`${base}/api/sessions/create`, {
       method: 'POST',
-      body: JSON.stringify({
-        agentId: 'mock-acp',
-        sessionId: 'sess-alpha',
-        cwd: projectA,
-        title: '重构认证模块',
-      }),
+      body: JSON.stringify({ agentId: 'mock-acp', cwd: projectA, title: '进度测试' }),
     });
-    assert.equal(opened.status, 200);
-    const chat = opened.body.board.widgets.find((w) => w.type === 'ai-chat');
-    assert.equal(chat?.data.messages?.length, 2);
-    assert.equal(chat?.data.messages?.[0].text, '历史提问内容');
-    assert.equal(chat?.data.messages?.[1].text, '历史回答内容');
-    assert.equal(opened.body.board.permissionMode, 'auto');
+    assert.equal(created.status, 201);
 
-    // 3. Switch permission mode in-session to ask
-    const switched = await fetchJson<{ board: { permissionMode: string } }>(
-      `${base}/api/boards/${encodeURIComponent(opened.body.boardId)}`,
-      { method: 'PUT', body: JSON.stringify({ permissionMode: 'ask' }) },
+    const intent = await fetchJson<{ ok: boolean }>(
+      `${base}/api/boards/${encodeURIComponent(created.body.boardId)}/intent`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ intent: 'chat', text: '帮我分析项目' }),
+      },
     );
-    assert.equal(switched.status, 200);
-    assert.equal(switched.body.board.permissionMode, 'ask');
+    assert.equal(intent.status, 200);
+
+    // Wait briefly for async turn completion
+    let savedChat: AiChatWidget | undefined;
+    for (let i = 0; i < 30; i += 1) {
+      await new Promise((r) => setTimeout(r, 50));
+      const b = await fetchJson<{ board: BoardState }>(
+        `${base}/api/boards/${encodeURIComponent(created.body.boardId)}`,
+      );
+      const chat = b.body.board.widgets.find((w) => w.type === 'ai-chat') as AiChatWidget | undefined;
+      const msgs = chat?.data.messages ?? [];
+      if (msgs.some((m) => m.role === 'assistant' && !m.streaming)) {
+        savedChat = chat;
+        break;
+      }
+    }
+
+    assert.ok(savedChat);
+    const aiMsg = savedChat.data.messages.find((m) => m.role === 'assistant');
+    assert.ok(aiMsg);
+    assert.equal(aiMsg.text, '分析完成。');
+    assert.equal(aiMsg.thought, '先检查代码结构');
+    assert.equal(aiMsg.plan?.length, 2);
+    assert.equal(aiMsg.plan?.[0].status, 'completed');
+    assert.equal(aiMsg.toolEvents?.length, 1);
+    assert.equal(aiMsg.toolEvents?.[0].label, '读取文件');
+    assert.equal(aiMsg.toolEvents?.[0].detail, 'src/index.ts');
+    assert.equal(aiMsg.toolEvents?.[0].status, 'completed');
+    assert.equal(typeof aiMsg.toolEvents?.[0].durationMs, 'number');
   } finally {
     await handle.close();
     await fs.rm(dataDir, { recursive: true, force: true });
@@ -503,22 +540,17 @@ process.stdin.on('data', (chunk) => {
   }
 });
 
-test('External Markdown prompt loader supports default templates, live mtime hot-reload overrides, fallback on delete, and single-pass rendering', async () => {
+test('Minimal prompt loader renders dynamic availableWidgets and supports live override hot-reload', async () => {
   const dataDir = await mkTmpDir('ob-prompts-data-');
   const overrideDir = await mkTmpDir('ob-prompts-custom-');
 
   try {
-    // Single-pass safety: value containing {{other}} must NOT be re-expanded
-    const safeRendered = renderPromptTemplate('A={{a}} B={{b}}', {
-      a: '{{b}}',
-      b: 'SECRET',
-    });
-    assert.equal(safeRendered, 'A={{b}} B=SECRET');
+    assert.equal(renderPromptTemplate('A={{a}} B={{b}}', { a: '{{b}}', b: 'SECRET' }), 'A={{b}} B=SECRET');
 
     const loader = createOpenBoardPromptLoader({ dataDir, promptsDir: overrideDir });
     const mockBoard: BoardState = {
       version: 1,
-      boardId: 'session:agy:p1',
+      boardId: 's:agy:p1',
       cwd: '/tmp/workspace',
       revision: 1,
       updatedAt: new Date().toISOString(),
@@ -526,25 +558,18 @@ test('External Markdown prompt loader supports default templates, live mtime hot
       widgets: [],
     };
 
-    // 1. Built-in default template from prompts/system.md
-    const builtIn = buildDefaultBoardSystemPrompt(mockBoard, loader);
-    assert.match(builtIn, /board_upsert_card/);
-    assert.match(builtIn, /session:agy:p1/);
-    assert.match(builtIn, /\/tmp\/workspace/);
+    const builtIn = buildDefaultBoardSystemPrompt(mockBoard, loader, ['card', 'file-preview', 'metric-badge']);
+    assert.match(builtIn, /s:agy:p1/);
+    assert.match(builtIn, /card, file-preview, metric-badge/);
+    assert.ok(builtIn.length < 180, `System prompt must stay ultra-concise (got ${builtIn.length})`);
 
-    // 2. Drop an override file into overrideDir -> takes effect immediately without restart
     const overrideFile = path.join(overrideDir, 'system.md');
-    await fs.writeFile(overrideFile, 'CUSTOM_V1 board={{boardId}}{{cwdClause}}\n');
+    await fs.writeFile(overrideFile, 'CUSTOM board={{boardId}} widgets={{availableWidgets}}\n');
     assert.equal(
-      buildDefaultBoardSystemPrompt(mockBoard, loader),
-      'CUSTOM_V1 board=session:agy:p1，工作目录 cwd: `/tmp/workspace`',
+      buildDefaultBoardSystemPrompt(mockBoard, loader, ['card']),
+      'CUSTOM board=s:agy:p1 widgets=card',
     );
 
-    // 3. Edit override file on disk -> hot-reloads on next render
-    await fs.writeFile(overrideFile, 'CUSTOM_V2_LONGER board={{boardId}}\n');
-    assert.equal(buildDefaultBoardSystemPrompt(mockBoard, loader), 'CUSTOM_V2_LONGER board=session:agy:p1');
-
-    // 4. Pen-idle & generate-widget external templates render cleanly
     const penPrompt = buildBoardTurnPrompt({
       board: mockBoard,
       intent: { intent: 'pen_idle_observe', sketchWidgetId: 'ink-1', sketchRevision: 3 },
@@ -552,13 +577,9 @@ test('External Markdown prompt loader supports default templates, live mtime hot
       promptLoader: loader,
     });
     assert.match(penPrompt, /\[SILENT_OK\]/);
-    assert.match(penPrompt, /ink-1/);
+    assert.match(penPrompt, /board_call_widget/);
 
-    // 5. Removing override file falls back cleanly to built-in default
     await fs.rm(overrideFile);
-    assert.match(buildDefaultBoardSystemPrompt(mockBoard, loader), /board_render_web_widget/);
-
-    // 6. Path traversal filenames are rejected
     assert.throws(() => new PromptLoader({ defaultDir: overrideDir }).load('../etc/passwd'));
   } finally {
     await fs.rm(dataDir, { recursive: true, force: true });

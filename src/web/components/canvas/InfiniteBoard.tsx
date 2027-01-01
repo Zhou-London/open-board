@@ -22,6 +22,7 @@ import {
   resolveStrokeColor,
   strokeIntersectsLasso,
 } from "../../lib/media";
+import { useI18n } from "../../lib/i18n";
 import { useTheme } from "../../lib/theme";
 
 export interface FocusWidgetRequest {
@@ -51,7 +52,6 @@ interface InfiniteBoardProps {
   sizeTier: StrokeWidthTier;
   canUndoInk: boolean;
   canRedoInk: boolean;
-  collapsedCount: number;
   onToolChange: (tool: BoardTool) => void;
   onColorChange: (token: string) => void;
   onCycleSize: () => void;
@@ -61,13 +61,12 @@ interface InfiniteBoardProps {
   onFocusHandled: () => void;
   onViewportCommit: (viewport: BoardViewport) => void;
   onFocusChat?: () => void;
-  onOpenCollapsed?: () => void;
   onClearSelection: () => void;
   onBackgroundStrokeComplete: (boardStroke: SketchStroke) => void;
   onBackgroundErasePath: (eraserPath: [number, number][]) => void;
   onLassoMerge: (groupIds: string[]) => void;
   onLassoSplit: (matchedByGroup: Record<string, string[]>) => void;
-  children: (ctx: { zoom: number; isBoardPanning: boolean }) => ReactNode;
+  children: (ctx: { zoom: number }) => ReactNode;
 }
 
 const MIN_ZOOM = 0.3;
@@ -125,7 +124,6 @@ export function InfiniteBoard({
   sizeTier,
   canUndoInk,
   canRedoInk,
-  collapsedCount,
   onToolChange,
   onColorChange,
   onCycleSize,
@@ -135,7 +133,6 @@ export function InfiniteBoard({
   onFocusHandled,
   onViewportCommit,
   onFocusChat,
-  onOpenCollapsed,
   onClearSelection,
   onBackgroundStrokeComplete,
   onBackgroundErasePath,
@@ -144,6 +141,7 @@ export function InfiniteBoard({
   children,
 }: InfiniteBoardProps) {
   const { resolved: theme } = useTheme();
+  const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canUseCssZoom = useMemo(() => supportsStandardCssZoom(), []);
   const resolveNativeZoom = useCallback(
@@ -324,9 +322,11 @@ export function InfiniteBoard({
       return;
     }
 
-    // Non-ink widgets always own their own events
     const widgetHost = target.closest("[data-widget-id]") as HTMLElement | null;
-    if (widgetHost && widgetHost.dataset.widgetType !== "ink-group") {
+    const isCanvasLayerWidget =
+      widgetHost?.dataset.widgetType === "ink-group" ||
+      widgetHost?.dataset.widgetChrome === "frameless";
+    if (widgetHost && !isCanvasLayerWidget) {
       return;
     }
 
@@ -525,8 +525,10 @@ export function InfiniteBoard({
       if (!target) return;
 
       const widgetHost = target.closest("[data-widget-id]") as HTMLElement | null;
-      const isNonInkWidget =
-        Boolean(widgetHost) && widgetHost?.dataset.widgetType !== "ink-group";
+      const isCanvasLayerWidget =
+        widgetHost?.dataset.widgetType === "ink-group" ||
+        widgetHost?.dataset.widgetChrome === "frameless";
+      const isNonInkWidget = Boolean(widgetHost) && !isCanvasLayerWidget;
       const isWidgetHeader = Boolean(target.closest("[data-widget-header='true']"));
       const isWidgetMinimized = widgetHost?.dataset.widgetMinimized === "true";
 
@@ -697,7 +699,7 @@ export function InfiniteBoard({
             textSizeAdjust: "100%",
           }}
         >
-        {children({ zoom: localViewport.zoom, isBoardPanning: isPanning })}
+        {children({ zoom: localViewport.zoom })}
 
         {/* Live freehand ink & lasso SVG overlay in board coordinates */}
         {liveStrokePath || lassoPathD ? (
@@ -738,9 +740,9 @@ export function InfiniteBoard({
               zIndex: 9995,
             }}
           >
-            <Toolbar isAttached aria-label="套索操作" className="px-2">
+            <Toolbar isAttached aria-label={t("canvas.lassoToolbar")} className="px-2">
               <span className="text-xs text-muted px-2">
-                已选 {lassoMatch.totalStrokes} 笔
+                {t("canvas.lassoSelected", { count: lassoMatch.totalStrokes })}
               </span>
               {lassoMatch.canMerge ? (
                 <Button
@@ -751,7 +753,7 @@ export function InfiniteBoard({
                     setLassoMatch(null);
                   }}
                 >
-                  合并为一组
+                  {t("canvas.lassoMerge")}
                 </Button>
               ) : null}
               {lassoMatch.canSplit ? (
@@ -763,7 +765,7 @@ export function InfiniteBoard({
                     setLassoMatch(null);
                   }}
                 >
-                  拆分为新组件
+                  {t("canvas.lassoSplit")}
                 </Button>
               ) : null}
               <Button
@@ -771,7 +773,7 @@ export function InfiniteBoard({
                 variant="ghost"
                 onPress={() => setLassoMatch(null)}
               >
-                取消
+                {t("common.cancel")}
               </Button>
             </Toolbar>
           </div>
@@ -795,9 +797,8 @@ export function InfiniteBoard({
         onClearAllInk={onClearAllInk}
       />
 
-      {/* Compact Bottom-Right Viewport Dock using HeroUI Toolbar + ButtonGroup */}
       <div data-board-controls className="absolute bottom-4 right-4 z-20">
-        <Toolbar isAttached aria-label="画布视图控制">
+        <Toolbar isAttached aria-label={t("canvas.viewportControls")}>
           {onFocusChat ? (
             <>
               <Tooltip delay={400}>
@@ -805,13 +806,13 @@ export function InfiniteBoard({
                   isIconOnly
                   variant="ghost"
                   size="sm"
-                  aria-label="回到对话"
+                  aria-label={t("canvas.focusChat")}
                   onPress={onFocusChat}
                 >
                   <MessageSquare className="size-4" aria-hidden="true" />
                 </Button>
                 <Tooltip.Content>
-                  <p>回到对话</p>
+                  <p>{t("canvas.focusChat")}</p>
                 </Tooltip.Content>
               </Tooltip>
               <Separator orientation="vertical" />
@@ -824,20 +825,20 @@ export function InfiniteBoard({
                 isIconOnly
                 size="sm"
                 variant="ghost"
-                aria-label="缩小画布"
+                aria-label={t("canvas.zoomOut")}
                 onPress={() => stepZoom(-0.15)}
               >
                 <Minus className="size-4" aria-hidden="true" />
               </Button>
               <Tooltip.Content>
-                <p>缩小画布</p>
+                <p>{t("canvas.zoomOut")}</p>
               </Tooltip.Content>
             </Tooltip>
 
             <Button
               size="sm"
               variant="ghost"
-              aria-label="重置缩放为100%"
+              aria-label={t("canvas.resetZoom")}
               onPress={resetZoom}
               className="font-mono text-xs tabular-nums"
             >
@@ -849,13 +850,13 @@ export function InfiniteBoard({
                 isIconOnly
                 size="sm"
                 variant="ghost"
-                aria-label="放大画布"
+                aria-label={t("canvas.zoomIn")}
                 onPress={() => stepZoom(0.15)}
               >
                 <Plus className="size-4" aria-hidden="true" />
               </Button>
               <Tooltip.Content>
-                <p>放大画布</p>
+                <p>{t("canvas.zoomIn")}</p>
               </Tooltip.Content>
             </Tooltip>
           </ButtonGroup>
@@ -863,7 +864,7 @@ export function InfiniteBoard({
           <Separator orientation="vertical" />
 
           <Dropdown>
-            <Button isIconOnly variant="ghost" size="sm" aria-label="画布视图操作">
+            <Button isIconOnly variant="ghost" size="sm" aria-label={t("canvas.viewActions")}>
               <MoreHorizontal className="size-4" aria-hidden="true" />
             </Button>
             <Dropdown.Popover placement="top end" className="min-w-44">
@@ -873,26 +874,17 @@ export function InfiniteBoard({
                   if (id === "fit") handleFitAll();
                   else if (id === "reset") resetZoom();
                   else if (id === "chat") onFocusChat?.();
-                  else if (id === "collapsed") onOpenCollapsed?.();
                 }}
               >
-                <Dropdown.Item id="fit" textValue="适应全部组件">
-                  <Label>适应全部组件</Label>
+                <Dropdown.Item id="fit" textValue={t("canvas.fitAll")}>
+                  <Label>{t("canvas.fitAll")}</Label>
                 </Dropdown.Item>
-                <Dropdown.Item id="reset" textValue="重置缩放到 100%">
-                  <Label>重置缩放到 100%</Label>
+                <Dropdown.Item id="reset" textValue={t("canvas.resetZoomItem")}>
+                  <Label>{t("canvas.resetZoomItem")}</Label>
                 </Dropdown.Item>
                 {onFocusChat ? (
-                  <Dropdown.Item id="chat" textValue="回到对话">
-                    <Label>回到对话</Label>
-                  </Dropdown.Item>
-                ) : null}
-                {collapsedCount > 0 && onOpenCollapsed ? (
-                  <Dropdown.Item
-                    id="collapsed"
-                    textValue={`查看已替换旧卡（${collapsedCount}）`}
-                  >
-                    <Label>查看已替换旧卡（{collapsedCount}）</Label>
+                  <Dropdown.Item id="chat" textValue={t("canvas.focusChat")}>
+                    <Label>{t("canvas.focusChat")}</Label>
                   </Dropdown.Item>
                 ) : null}
               </Dropdown.Menu>

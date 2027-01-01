@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getStroke } from "perfect-freehand";
 import type { SketchStroke } from "../../core/types";
+import { formatMessage, type ResolvedLocale } from "./i18n";
 
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState<boolean>(() => {
@@ -100,30 +101,33 @@ export interface InkSwatchOption {
   hex: string;
 }
 
-export function getInkSwatches(theme: "light" | "dark"): InkSwatchOption[] {
+export function getInkSwatches(
+  theme: "light" | "dark",
+  locale: ResolvedLocale = "zh",
+): InkSwatchOption[] {
   const fb = INK_FALLBACKS[theme];
   return [
     {
       token: "ink",
-      label: "墨黑",
+      label: formatMessage(locale, "swatch.ink"),
       cssVar: "var(--ink-default)",
       hex: resolveCssTokenHex("--ink-default", fb.ink),
     },
     {
       token: "primary",
-      label: "主色",
+      label: formatMessage(locale, "swatch.primary"),
       cssVar: "var(--ink-primary)",
       hex: resolveCssTokenHex("--ink-primary", fb.primary),
     },
     {
       token: "danger",
-      label: "红色",
+      label: formatMessage(locale, "swatch.danger"),
       cssVar: "var(--ink-danger)",
       hex: resolveCssTokenHex("--ink-danger", fb.danger),
     },
     {
       token: "warning",
-      label: "琥珀",
+      label: formatMessage(locale, "swatch.warning"),
       cssVar: "var(--ink-warning)",
       hex: resolveCssTokenHex("--ink-warning", fb.warning),
     },

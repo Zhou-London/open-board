@@ -5,9 +5,8 @@ import type {
   CardWidget,
   FilePreviewWidget,
   InkGroupWidget,
-  InteractiveWebWidget,
-  SketchWidget,
   Widget,
+  WidgetChrome,
   WsEvent,
 } from '../core/index.js';
 import type { McpToolCallResult, McpToolRegistration } from '../core/extension.js';
@@ -16,7 +15,8 @@ import {
   findNonOverlappingPosition,
   nextZIndex,
 } from './board-store.js';
-import { readWorkspaceFile } from './file-browser.js';
+import { validateWorkspaceFile } from './file-browser.js';
+import type { WidgetRegistry } from './widget-registry.js';
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -27,86 +27,73 @@ interface JsonRpcRequest {
 
 const CORE_MCP_TOOLS = [
   {
-    name: 'board_get_state',
-    description:
-      '读取指定白板的当前组件列表、位置、交互组件遥测状态与手绘修订号，方便增量更新或避免遮挡。',
+    name: 'board_list_widgets',
+    description: '列出当前白板可用组件类型（内置、组件库与本白板临时组件）；传 type 查详细 propsSchema。',
     inputSchema: {
       type: 'object',
       properties: {
-        boardId: { type: 'string', description: '目标白板 boardId' },
+        boardId: { type: 'string' },
+        type: { type: 'string', description: '可选，只返回该组件的完整定义与 propsSchema' },
       },
       required: ['boardId'],
     },
   },
   {
-    name: 'board_upsert_card',
-    description:
-      '在白板上创建或更新一张富文本卡片（Markdown + LaTeX + GFM 表格 + Obsidian Callout）或批注便签（variant="annotation"）。',
+    name: 'board_call_widget',
+    description: '在白板上创建、原地更新（传 widgetId）或原地替换（传 replaceWidgetId）一个组件实例。',
     inputSchema: {
       type: 'object',
       properties: {
-        boardId: { type: 'string', description: '目标白板 boardId' },
-        widgetId: { type: 'string', description: '可选，传入已有 ID 则原地更新' },
-        title: { type: 'string', description: '卡片标题' },
-        markdown: { type: 'string', description: '正文 Markdown，支持 $...$ / $$...$$ 公式与 > [!TIP] 提示块' },
-        variant: {
-          type: 'string',
-          enum: ['note', 'concept', 'annotation', 'summary'],
-          description: '卡片样式：note/concept（白卡）、annotation（红边批注便签）、summary（总结）',
-        },
-        anchorWidgetId: { type: 'string', description: '可选，紧贴哪个组件旁边摆放' },
-        replacesWidgetId: { type: 'string', description: '可选，替换并折叠某个旧卡片' },
-        tags: { type: 'array', items: { type: 'string' }, description: '可选标签' },
-        width: { type: 'number', description: '可选宽度 px（默认 440）' },
-        height: { type: 'number', description: '可选高度 px（默认 380）' },
+        boardId: { type: 'string' },
+        type: { type: 'string', description: '组件类型（由 board_list_widgets 获取或现场定义）' },
+        props: { type: 'object', description: '符合该组件 propsSchema 的参数对象' },
+        title: { type: 'string' },
+        widgetId: { type: 'string', description: '原地更新已有组件 ID' },
+        replaceWidgetId: { type: 'string', description: '原地替换并删除该旧组件 ID' },
+        anchorWidgetId: { type: 'string', description: '紧邻该组件摆放' },
+        width: { type: 'number' },
+        height: { type: 'number' },
       },
-      required: ['boardId', 'title', 'markdown'],
+      required: ['boardId', 'type', 'props'],
     },
   },
   {
-    name: 'board_render_web_widget',
+    name: 'board_define_widget',
     description:
-      '在白板上生成或更新一个 100% 自包含单文件 HTML/JS 交互可视化/实验模拟器组件（严禁外部 CDN，复用注入的 HeroUI CSS 变量）。',
+      '为当前白板现场创建或更新一个 TSX 临时组件（仅本白板可见，可传 initialProps 一步上屏）。可用导入：react、@heroui/react、open-board/widget；组件默认导出接收 ({ data, title, host })，样式用 HeroUI 语义 CSS 变量或内联样式。',
     inputSchema: {
       type: 'object',
       properties: {
-        boardId: { type: 'string', description: '目标白板 boardId' },
-        widgetId: { type: 'string', description: '可选，更新已有交互组件 ID' },
-        title: { type: 'string', description: '组件标题' },
-        description: { type: 'string', description: '一句话说明交互方式' },
-        html: { type: 'string', description: '完整自包含 HTML 文档' },
-        replacesWidgetId: { type: 'string', description: '可选，替换并折叠某个旧组件' },
-        width: { type: 'number', description: '可选宽度 px（默认 560）' },
-        height: { type: 'number', description: '可选高度 px（默认 440）' },
+        boardId: { type: 'string' },
+        type: { type: 'string', description: '2–48 位小写字母/数字/连字符标识' },
+        name: { type: 'string' },
+        description: { type: 'string', description: '一句话说明用途' },
+        propsSchema: { type: 'object', description: '组件 data 的 JSON Schema' },
+        code: { type: 'string', description: 'TSX 源码，须 export default 组件函数' },
+        chrome: { type: 'string', enum: ['frame', 'frameless'] },
+        defaultWidth: { type: 'number' },
+        defaultHeight: { type: 'number' },
+        initialProps: { type: 'object', description: '可选，定义后立即在白板上渲染一个实例' },
+        title: { type: 'string' },
+        replaceWidgetId: { type: 'string' },
       },
-      required: ['boardId', 'title', 'html'],
+      required: ['boardId', 'type', 'name', 'description', 'code'],
     },
   },
   {
-    name: 'board_open_file',
-    description:
-      '读取当前白板工作目录（cwd）内的代码或文本文件，并将其以带语法高亮与行号的只读预览卡贴到白板上。',
+    name: 'board_get_state',
+    description: '读取白板当前摆放的组件实例列表、位置与状态。',
     inputSchema: {
       type: 'object',
       properties: {
-        boardId: { type: 'string', description: '目标白板 boardId' },
-        widgetId: { type: 'string', description: '可选，更新已有预览卡 ID' },
-        relPath: { type: 'string', description: '相对工作目录的文件路径，如 src/index.ts' },
-        title: { type: 'string', description: '可选卡片标题，默认使用文件路径' },
-        startLine: { type: 'number', description: '可选起始行号（1-indexed）' },
-        endLine: { type: 'number', description: '可选结束行号（1-indexed）' },
-        highlightStart: { type: 'number', description: '可选高亮起始行号' },
-        highlightEnd: { type: 'number', description: '可选高亮结束行号' },
-        anchorWidgetId: { type: 'string', description: '可选，摆放在哪个组件旁边' },
-        width: { type: 'number', description: '可选宽度 px（默认 560）' },
-        height: { type: 'number', description: '可选高度 px（默认 460）' },
+        boardId: { type: 'string' },
       },
-      required: ['boardId', 'relPath'],
+      required: ['boardId'],
     },
   },
   {
     name: 'board_focus_widget',
-    description: '将白板视口平滑聚焦并高亮到指定组件。',
+    description: '将白板视口聚焦并高亮到指定组件。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -118,14 +105,15 @@ const CORE_MCP_TOOLS = [
   },
   {
     name: 'board_remove_widget',
-    description: '从白板上移除不再需要的非锁定组件。',
+    description: '从白板删除一个或多个非锁定组件。',
     inputSchema: {
       type: 'object',
       properties: {
         boardId: { type: 'string' },
         widgetId: { type: 'string' },
+        widgetIds: { type: 'array', items: { type: 'string' } },
       },
-      required: ['boardId', 'widgetId'],
+      required: ['boardId'],
     },
   },
 ] as const;
@@ -142,26 +130,29 @@ function textResult(payload: unknown, isError = false): McpToolCallResult {
   };
 }
 
-function resolveBoardIdArg(args: Record<string, unknown>): string {
-  const direct = typeof args.boardId === 'string' ? args.boardId.trim() : '';
-  if (direct) return direct;
-  // Backwards compatibility for legacy Vault prompts passing (slug, nodeId)
-  const slug = typeof args.slug === 'string' ? args.slug.trim() : '';
-  const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
-  if (slug && nodeId) return `vault:${slug}/${nodeId}`;
-  throw new Error('缺少必需参数 boardId');
+function requireBoardId(args: Record<string, unknown>): string {
+  const boardId = typeof args.boardId === 'string' ? args.boardId.trim() : '';
+  if (!boardId) throw new Error('缺少必需参数 boardId');
+  return boardId;
+}
+
+function optionalId(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
 export class OpenBoardMcpServer {
   private readonly store: BoardStore;
+  private readonly widgets: WidgetRegistry;
   private readonly broadcast: (roomKey: string, event: WsEvent) => void;
   private readonly pluginTools = new Map<string, McpToolRegistration>();
 
   constructor(options: {
     store: BoardStore;
+    widgets: WidgetRegistry;
     broadcast: (roomKey: string, event: WsEvent) => void;
   }) {
     this.store = options.store;
+    this.widgets = options.widgets;
     this.broadcast = options.broadcast;
   }
 
@@ -169,14 +160,11 @@ export class OpenBoardMcpServer {
     this.pluginTools.set(tool.definition.name, tool);
   }
 
-  unregisterTool(name: string): void {
-    this.pluginTools.delete(name);
-  }
-
   listToolDefinitions(): Array<Record<string, unknown>> {
-    const core = CORE_MCP_TOOLS.map((t) => ({ ...t }));
-    const plugin = Array.from(this.pluginTools.values()).map((t) => ({ ...t.definition }));
-    return [...core, ...plugin];
+    return [
+      ...CORE_MCP_TOOLS.map((t) => ({ ...t })),
+      ...Array.from(this.pluginTools.values()).map((t) => ({ ...t.definition })),
+    ];
   }
 
   async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -185,7 +173,7 @@ export class OpenBoardMcpServer {
       res.end(
         JSON.stringify({
           name: 'open-board',
-          version: '0.1.0',
+          version: '0.3.0',
           transport: 'streamable-http',
           tools: this.listToolDefinitions().map((t) => t.name),
         }),
@@ -215,7 +203,9 @@ export class OpenBoardMcpServer {
       body = JSON.parse(raw) as JsonRpcRequest | JsonRpcRequest[];
     } catch {
       res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }));
+      res.end(
+        JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }),
+      );
       return;
     }
 
@@ -252,28 +242,20 @@ export class OpenBoardMcpServer {
           result: {
             protocolVersion: '2025-03-26',
             capabilities: { tools: { listChanged: true } },
-            serverInfo: { name: 'open-board', version: '0.1.0' },
+            serverInfo: { name: 'open-board', version: '0.3.0' },
           },
         };
       }
-
-      if (msg.method === 'ping') {
-        return { jsonrpc: '2.0', id, result: {} };
-      }
-
+      if (msg.method === 'ping') return { jsonrpc: '2.0', id, result: {} };
       if (msg.method === 'tools/list') {
-        return {
-          jsonrpc: '2.0',
-          id,
-          result: { tools: this.listToolDefinitions() },
-        };
+        return { jsonrpc: '2.0', id, result: { tools: this.listToolDefinitions() } };
       }
-
       if (msg.method === 'tools/call') {
         const params = msg.params ?? {};
-        const name = String(params.name ?? '');
-        const args = (params.arguments ?? {}) as Record<string, unknown>;
-        const result = await this.callTool(name, args);
+        const result = await this.callTool(
+          String(params.name ?? ''),
+          (params.arguments ?? {}) as Record<string, unknown>,
+        );
         return { jsonrpc: '2.0', id, result };
       }
 
@@ -288,10 +270,7 @@ export class OpenBoardMcpServer {
       return {
         jsonrpc: '2.0',
         id,
-        error: {
-          code: -32603,
-          message: err instanceof Error ? err.message : String(err),
-        },
+        error: { code: -32603, message: err instanceof Error ? err.message : String(err) },
       };
     }
   }
@@ -299,26 +278,21 @@ export class OpenBoardMcpServer {
   async callTool(name: string, args: Record<string, unknown>): Promise<McpToolCallResult> {
     try {
       switch (name) {
+        case 'board_list_widgets':
+          return await this.handleListWidgets(args);
+        case 'board_call_widget':
+          return await this.handleCallWidget(args);
+        case 'board_define_widget':
+          return await this.handleDefineWidget(args);
         case 'board_get_state':
-        case 'studio_get_board_state':
           return await this.handleGetState(args);
-        case 'board_upsert_card':
-        case 'studio_upsert_knowledge_card':
-          return await this.handleUpsertCard(args);
-        case 'board_render_web_widget':
-        case 'studio_render_interactive_widget':
-          return await this.handleRenderWebWidget(args);
-        case 'board_open_file':
-          return await this.handleOpenFile(args);
         case 'board_focus_widget':
           return await this.handleFocusWidget(args);
         case 'board_remove_widget':
           return await this.handleRemoveWidget(args);
         default: {
           const pluginTool = this.pluginTools.get(name);
-          if (pluginTool) {
-            return await pluginTool.handler(args);
-          }
+          if (pluginTool) return await pluginTool.handler(args);
           return textResult(`未知工具：${name}`, true);
         }
       }
@@ -327,8 +301,275 @@ export class OpenBoardMcpServer {
     }
   }
 
+  private async handleListWidgets(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const boardId = requireBoardId(args);
+    const requestedType = optionalId(args.type);
+    if (requestedType) {
+      const manifest = await this.widgets.getManifest(requestedType, boardId);
+      if (!manifest) throw new Error(`未找到组件类型：${requestedType}`);
+      return textResult(manifest);
+    }
+
+    const manifests = await this.widgets.listManifests(boardId);
+    return textResult({
+      boardId,
+      widgets: manifests.map((m) => ({
+        type: m.type,
+        name: m.name,
+        description: m.description,
+        scope: m.scope,
+        chrome: m.chrome,
+        propsSchema: m.propsSchema,
+      })),
+    });
+  }
+
+  private async normalizeWidgetProps(
+    boardId: string,
+    type: string,
+    rawProps: Record<string, unknown>,
+    anchorWidgetId?: string,
+  ): Promise<{ data: Record<string, unknown>; defaultTitle: string; defaultW?: number; defaultH?: number }> {
+    if (type === 'card') {
+      const markdown = String(rawProps.markdown ?? '').trim();
+      if (!markdown) throw new Error('card 组件缺少必需字段 props.markdown');
+      const rawVariant = String(rawProps.variant ?? 'concept');
+      const variant: CardVariant =
+        rawVariant === 'annotation' || rawVariant === 'summary' || rawVariant === 'note'
+          ? rawVariant
+          : 'concept';
+      const tags = Array.isArray(rawProps.tags)
+        ? rawProps.tags.map((t) => String(t).trim()).filter(Boolean)
+        : undefined;
+      const anchor = optionalId(rawProps.anchorWidgetId) ?? anchorWidgetId;
+      const data: CardWidget['data'] = {
+        variant,
+        markdown,
+        ...(anchor ? { anchorWidgetId: anchor } : {}),
+        ...(tags && tags.length > 0 ? { tags } : {}),
+      };
+      return {
+        data: data as unknown as Record<string, unknown>,
+        defaultTitle: variant === 'annotation' ? '批注' : '卡片',
+        defaultW: variant === 'annotation' ? 360 : 464,
+        defaultH: variant === 'annotation' ? 240 : 380,
+      };
+    }
+
+    if (type === 'file-preview') {
+      const relPath = String(rawProps.relPath ?? '').trim();
+      if (!relPath) throw new Error('file-preview 组件缺少必需字段 props.relPath');
+      const cwd = await this.store.resolveBoardCwd(boardId);
+      const verified = await validateWorkspaceFile(cwd, relPath);
+      const startLine = rawProps.startLine !== undefined ? Number(rawProps.startLine) : undefined;
+      const endLine = rawProps.endLine !== undefined ? Number(rawProps.endLine) : undefined;
+      let highlightLines: [number, number] | undefined;
+      if (Array.isArray(rawProps.highlightLines) && rawProps.highlightLines.length === 2) {
+        const a = Number(rawProps.highlightLines[0]);
+        const b = Number(rawProps.highlightLines[1]);
+        if (Number.isFinite(a) && Number.isFinite(b)) highlightLines = [a, Math.max(a, b)];
+      }
+      const data: FilePreviewWidget['data'] = {
+        relPath: verified.relPath,
+        ...(startLine !== undefined && Number.isFinite(startLine) ? { startLine } : {}),
+        ...(endLine !== undefined && Number.isFinite(endLine) ? { endLine } : {}),
+        ...(highlightLines ? { highlightLines } : {}),
+      };
+      return {
+        data: data as unknown as Record<string, unknown>,
+        defaultTitle: verified.relPath,
+      };
+    }
+
+    return {
+      data: rawProps,
+      defaultTitle: type,
+    };
+  }
+
+  private async handleCallWidget(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const boardId = requireBoardId(args);
+    const type = optionalId(args.type);
+    if (!type) throw new Error('缺少必需参数 type');
+    const manifest = await this.widgets.getManifest(type, boardId);
+    if (!manifest) {
+      const available = (await this.widgets.listManifests(boardId)).map((m) => m.type).join(', ');
+      throw new Error(`未找到组件 "${type}"（当前可用：${available}；可用 board_define_widget 现场创建）`);
+    }
+
+    const rawProps = args.props;
+    if (!rawProps || typeof rawProps !== 'object' || Array.isArray(rawProps)) {
+      throw new Error('props 必须是对象');
+    }
+
+    const requestedId = optionalId(args.widgetId);
+    const replaceWidgetId = optionalId(args.replaceWidgetId);
+    const anchorWidgetId = optionalId(args.anchorWidgetId);
+    const normalized = await this.normalizeWidgetProps(
+      boardId,
+      type,
+      rawProps as Record<string, unknown>,
+      anchorWidgetId,
+    );
+    const title = optionalId(args.title) || normalized.defaultTitle || manifest.name;
+
+    let finalId = requestedId || `w-${type.slice(0, 12)}-${crypto.randomBytes(4).toString('hex')}`;
+    const saved = await this.store.mutateBoard(boardId, (board) => {
+      const now = new Date().toISOString();
+      const existing = requestedId ? board.widgets.find((w) => w.id === requestedId) : undefined;
+      if (existing && (existing.locked || existing.type === 'ai-chat')) {
+        throw new Error('目标组件受保护，不允许修改');
+      }
+
+      const replaced = replaceWidgetId
+        ? board.widgets.find((w) => w.id === replaceWidgetId)
+        : undefined;
+      if (replaceWidgetId && !replaced) {
+        throw new Error(`未找到要替换的组件：${replaceWidgetId}`);
+      }
+      if (replaced && (replaced.locked || replaced.type === 'ai-chat')) {
+        throw new Error('该组件受保护，不允许替换');
+      }
+
+      const fallbackW = normalized.defaultW ?? manifest.defaultSize.w;
+      const fallbackH = normalized.defaultH ?? manifest.defaultSize.h;
+      const w = Math.max(
+        240,
+        Math.min(1200, Number(args.width) || existing?.layout.w || fallbackW),
+      );
+      const h = Math.max(
+        160,
+        Math.min(1000, Number(args.height) || existing?.layout.h || fallbackH),
+      );
+
+      const remainingWidgets = replaced
+        ? board.widgets.filter((item) => item.id !== replaced.id)
+        : board.widgets;
+
+      const pos = existing
+        ? { x: existing.layout.x, y: existing.layout.y }
+        : replaced
+          ? { x: replaced.layout.x, y: replaced.layout.y }
+          : findNonOverlappingPosition(remainingWidgets, w, h, anchorWidgetId);
+
+      const widget: Widget = {
+        id: existing ? existing.id : finalId,
+        type,
+        title,
+        layout: {
+          x: pos.x,
+          y: pos.y,
+          w,
+          h,
+          z: nextZIndex(remainingWidgets),
+        },
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        createdBy: 'ai',
+        data: normalized.data,
+      };
+      finalId = widget.id;
+
+      const idx = remainingWidgets.findIndex((item) => item.id === finalId);
+      const widgets =
+        idx >= 0
+          ? remainingWidgets.map((item, i) => (i === idx ? widget : item))
+          : [...remainingWidgets, widget];
+      return { ...board, widgets };
+    });
+
+    this.broadcast(boardId, {
+      type: 'board_patch',
+      roomKey: boardId,
+      board: saved,
+      focusWidgetId: finalId,
+      highlightWidgetId: finalId,
+    });
+
+    return textResult({
+      ok: true,
+      boardId,
+      widgetId: finalId,
+      type,
+      ...(replaceWidgetId ? { replacedWidgetId: replaceWidgetId } : {}),
+      revision: saved.revision,
+    });
+  }
+
+  private async handleDefineWidget(args: Record<string, unknown>): Promise<McpToolCallResult> {
+    const boardId = requireBoardId(args);
+    const type = optionalId(args.type);
+    const name = optionalId(args.name);
+    const description = optionalId(args.description);
+    const code = typeof args.code === 'string' ? args.code : '';
+    if (!type || !name || !description || !code.trim()) {
+      throw new Error('缺少必需参数：type、name、description、code');
+    }
+
+    const chrome: WidgetChrome = args.chrome === 'frameless' ? 'frameless' : 'frame';
+    const propsSchema =
+      args.propsSchema && typeof args.propsSchema === 'object' && !Array.isArray(args.propsSchema)
+        ? (args.propsSchema as Record<string, unknown>)
+        : { type: 'object', properties: {} };
+
+    const defined = await this.widgets.defineBoardWidget(boardId, {
+      type,
+      name,
+      description,
+      propsSchema,
+      code,
+      chrome,
+      defaultSize:
+        args.defaultWidth || args.defaultHeight
+          ? { w: Number(args.defaultWidth) || 520, h: Number(args.defaultHeight) || 400 }
+          : undefined,
+    });
+
+    this.broadcast(boardId, {
+      type: 'widget_registry_changed',
+      roomKey: boardId,
+      widgetType: defined.type,
+      scope: 'board',
+    });
+
+    if (
+      args.initialProps &&
+      typeof args.initialProps === 'object' &&
+      !Array.isArray(args.initialProps)
+    ) {
+      const mountResult = await this.handleCallWidget({
+        boardId,
+        type: defined.type,
+        props: args.initialProps,
+        title: optionalId(args.title) || defined.name,
+        replaceWidgetId: optionalId(args.replaceWidgetId),
+        width: args.defaultWidth,
+        height: args.defaultHeight,
+      });
+      if (mountResult.isError) return mountResult;
+      const mounted = JSON.parse(mountResult.content[0].text) as Record<string, unknown>;
+      return textResult({
+        ok: true,
+        boardId,
+        type: defined.type,
+        scope: 'board',
+        version: defined.version,
+        widgetId: mounted.widgetId,
+        revision: mounted.revision,
+      });
+    }
+
+    return textResult({
+      ok: true,
+      boardId,
+      type: defined.type,
+      scope: 'board',
+      version: defined.version,
+    });
+  }
+
   private async handleGetState(args: Record<string, unknown>): Promise<McpToolCallResult> {
-    const boardId = resolveBoardIdArg(args);
+    const boardId = requireBoardId(args);
     const board = await this.store.loadBoard(boardId);
     return textResult({
       boardId: board.boardId,
@@ -339,306 +580,28 @@ export class OpenBoardMcpServer {
         id: w.id,
         type: w.type,
         title: w.title,
-        collapsed: Boolean(w.collapsed),
         layout: w.layout,
         summary:
-          w.type === 'interactive-web'
-            ? { version: w.data.version, telemetry: w.data.telemetry }
-            : w.type === 'file-preview'
-              ? { relPath: w.data.relPath, startLine: w.data.startLine, endLine: w.data.endLine }
-              : w.type === 'ink-group' || w.type === 'sketch'
-                ? {
-                    strokes: ((w as InkGroupWidget | SketchWidget).data.strokes ?? []).length,
-                    revision: (w as InkGroupWidget | SketchWidget).data.revision,
-                  }
-                : undefined,
+          w.type === 'file-preview'
+            ? w.data
+            : w.type === 'ink-group'
+              ? {
+                  strokes: ((w as InkGroupWidget).data.strokes ?? []).length,
+                  revision: (w as InkGroupWidget).data.revision,
+                }
+              : undefined,
       })),
     });
   }
 
-  private async handleUpsertCard(args: Record<string, unknown>): Promise<McpToolCallResult> {
-    const boardId = resolveBoardIdArg(args);
-    const title = String(args.title ?? '').trim() || '知识卡片';
-    const markdown = String(args.markdown ?? '').trim();
-    if (!markdown) throw new Error('markdown 不能为空');
-
-    const rawVariant = String(args.variant ?? 'concept');
-    const variant: CardVariant =
-      rawVariant === 'annotation' || rawVariant === 'summary' || rawVariant === 'note'
-        ? rawVariant
-        : 'concept';
-    const requestedId =
-      typeof args.widgetId === 'string' && args.widgetId.trim() ? args.widgetId.trim() : undefined;
-    const anchorWidgetId =
-      typeof args.anchorWidgetId === 'string' && args.anchorWidgetId.trim()
-        ? args.anchorWidgetId.trim()
-        : undefined;
-    const replacesWidgetId =
-      typeof args.replacesWidgetId === 'string' && args.replacesWidgetId.trim()
-        ? args.replacesWidgetId.trim()
-        : undefined;
-    const tags = Array.isArray(args.tags)
-      ? args.tags.map((t) => String(t).trim()).filter(Boolean)
-      : undefined;
-
-    let createdId = requestedId || `w-card-${crypto.randomBytes(4).toString('hex')}`;
-    const saved = await this.store.mutateBoard(boardId, (board) => {
-      const now = new Date().toISOString();
-      const existing = requestedId ? board.widgets.find((w) => w.id === requestedId) : undefined;
-      const defaultW = variant === 'annotation' ? 360 : 480;
-      const defaultH = variant === 'annotation' ? 240 : 400;
-      const w = Math.max(280, Math.min(820, Number(args.width) || existing?.layout.w || defaultW));
-      const h = Math.max(180, Math.min(840, Number(args.height) || existing?.layout.h || defaultH));
-
-      const pos = existing
-        ? { x: existing.layout.x, y: existing.layout.y }
-        : findNonOverlappingPosition(
-            board.widgets,
-            w,
-            h,
-            replacesWidgetId || anchorWidgetId,
-            Boolean(replacesWidgetId),
-          );
-
-      const widgetType: CardWidget['type'] = boardId.startsWith('vault:') ? 'knowledge-card' : 'card';
-      const cardWidget: CardWidget = {
-        id: existing ? existing.id : createdId,
-        type: existing && (existing.type === 'card' || existing.type === 'knowledge-card')
-          ? existing.type
-          : widgetType,
-        title,
-        layout: {
-          x: pos.x,
-          y: pos.y,
-          w,
-          h,
-          z: nextZIndex(board.widgets),
-        },
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-        createdBy: 'ai',
-        collapsed: false,
-        data: {
-          variant,
-          markdown,
-          anchorWidgetId,
-          tags,
-          replacesWidgetId,
-          masteryStatus: variant === 'annotation' ? undefined : 'unread',
-        },
-      };
-      createdId = cardWidget.id;
-
-      let widgets: Widget[] = board.widgets.map((item) => {
-        if (replacesWidgetId && item.id === replacesWidgetId) {
-          const prevData = (item.data ?? {}) as Record<string, unknown>;
-          const prevSup = Array.isArray(prevData.supersededByIds)
-            ? (prevData.supersededByIds as string[])
-            : [];
-          return {
-            ...item,
-            collapsed: true,
-            updatedAt: now,
-            data: {
-              ...prevData,
-              supersededByIds: prevSup.includes(createdId) ? prevSup : [...prevSup, createdId],
-            },
-          } as Widget;
-        }
-        return item;
-      });
-
-      const idx = widgets.findIndex((item) => item.id === createdId);
-      if (idx >= 0) {
-        widgets[idx] = cardWidget;
-      } else {
-        widgets = [...widgets, cardWidget];
-      }
-      return { ...board, widgets };
-    });
-
-    this.broadcast(boardId, {
-      type: 'board_patch',
-      roomKey: boardId,
-      board: saved,
-      focusWidgetId: createdId,
-      highlightWidgetId: createdId,
-    });
-
-    return textResult({ ok: true, boardId, widgetId: createdId, revision: saved.revision });
-  }
-
-  private async handleRenderWebWidget(args: Record<string, unknown>): Promise<McpToolCallResult> {
-    const boardId = resolveBoardIdArg(args);
-    const title = String(args.title ?? '').trim() || '交互实验组件';
-    const html = String(args.html ?? '').trim();
-    if (!html) throw new Error('html 不能为空');
-
-    const description =
-      typeof args.description === 'string' && args.description.trim()
-        ? args.description.trim()
-        : undefined;
-    const requestedId =
-      typeof args.widgetId === 'string' && args.widgetId.trim() ? args.widgetId.trim() : undefined;
-    const replacesWidgetId =
-      typeof args.replacesWidgetId === 'string' && args.replacesWidgetId.trim()
-        ? args.replacesWidgetId.trim()
-        : undefined;
-
-    const widgetId = requestedId || `w-lab-${crypto.randomBytes(4).toString('hex')}`;
-    await this.store.saveWidgetHtml(boardId, widgetId, html);
-    const htmlUrl = this.store.buildWidgetHtmlUrl(boardId, widgetId);
-
-    const saved = await this.store.mutateBoard(boardId, (board) => {
-      const now = new Date().toISOString();
-      const existing = board.widgets.find((w) => w.id === widgetId);
-      const prevVersion =
-        existing && existing.type === 'interactive-web'
-          ? Number((existing as InteractiveWebWidget).data.version ?? 0)
-          : 0;
-      const w = Math.max(360, Math.min(960, Number(args.width) || existing?.layout.w || 560));
-      const h = Math.max(280, Math.min(900, Number(args.height) || existing?.layout.h || 460));
-      const pos = existing
-        ? { x: existing.layout.x, y: existing.layout.y }
-        : findNonOverlappingPosition(
-            board.widgets,
-            w,
-            h,
-            replacesWidgetId,
-            Boolean(replacesWidgetId),
-          );
-
-      const webWidget: InteractiveWebWidget = {
-        id: widgetId,
-        type: 'interactive-web',
-        title,
-        layout: { x: pos.x, y: pos.y, w, h, z: nextZIndex(board.widgets) },
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-        createdBy: 'ai',
-        collapsed: false,
-        data: {
-          htmlUrl,
-          description,
-          version: prevVersion + 1,
-          replacesWidgetId,
-          masteryStatus: 'unread',
-        },
-      };
-
-      let widgets: Widget[] = board.widgets.map((item) => {
-        if (replacesWidgetId && item.id === replacesWidgetId) {
-          return { ...item, collapsed: true, updatedAt: now };
-        }
-        return item;
-      });
-      const idx = widgets.findIndex((item) => item.id === widgetId);
-      if (idx >= 0) widgets[idx] = webWidget;
-      else widgets = [...widgets, webWidget];
-      return { ...board, widgets };
-    });
-
-    this.broadcast(boardId, {
-      type: 'board_patch',
-      roomKey: boardId,
-      board: saved,
-      focusWidgetId: widgetId,
-      highlightWidgetId: widgetId,
-    });
-
-    return textResult({ ok: true, boardId, widgetId, htmlUrl, revision: saved.revision });
-  }
-
-  private async handleOpenFile(args: Record<string, unknown>): Promise<McpToolCallResult> {
-    const boardId = resolveBoardIdArg(args);
-    const relPath = String(args.relPath ?? '').trim();
-    if (!relPath) throw new Error('relPath 不能为空');
-
-    const cwd = await this.store.resolveBoardCwd(boardId);
-    const startLine = args.startLine !== undefined ? Number(args.startLine) : undefined;
-    const endLine = args.endLine !== undefined ? Number(args.endLine) : undefined;
-    const fileData = await readWorkspaceFile(cwd, relPath, startLine, endLine);
-
-    const requestedId =
-      typeof args.widgetId === 'string' && args.widgetId.trim() ? args.widgetId.trim() : undefined;
-    const anchorWidgetId =
-      typeof args.anchorWidgetId === 'string' && args.anchorWidgetId.trim()
-        ? args.anchorWidgetId.trim()
-        : undefined;
-    const title =
-      typeof args.title === 'string' && args.title.trim() ? args.title.trim() : fileData.relPath;
-    const hlStart = args.highlightStart !== undefined ? Number(args.highlightStart) : undefined;
-    const hlEnd = args.highlightEnd !== undefined ? Number(args.highlightEnd) : undefined;
-    const highlightLines: [number, number] | undefined =
-      hlStart !== undefined && Number.isFinite(hlStart)
-        ? [hlStart, hlEnd !== undefined && Number.isFinite(hlEnd) ? Math.max(hlStart, hlEnd) : hlStart]
-        : undefined;
-
-    let widgetId = requestedId || `w-file-${crypto.randomBytes(4).toString('hex')}`;
-    const saved = await this.store.mutateBoard(boardId, (board) => {
-      const now = new Date().toISOString();
-      const existing = requestedId ? board.widgets.find((w) => w.id === requestedId) : undefined;
-      const w = Math.max(360, Math.min(920, Number(args.width) || existing?.layout.w || 560));
-      const h = Math.max(260, Math.min(840, Number(args.height) || existing?.layout.h || 460));
-      const pos = existing
-        ? { x: existing.layout.x, y: existing.layout.y }
-        : findNonOverlappingPosition(board.widgets, w, h, anchorWidgetId);
-
-      const fileWidget: FilePreviewWidget = {
-        id: existing ? existing.id : widgetId,
-        type: 'file-preview',
-        title,
-        layout: { x: pos.x, y: pos.y, w, h, z: nextZIndex(board.widgets) },
-        createdAt: existing?.createdAt ?? now,
-        updatedAt: now,
-        createdBy: 'ai',
-        data: {
-          relPath: fileData.relPath,
-          absPath: fileData.absPath,
-          language: fileData.language,
-          content: fileData.content,
-          totalLines: fileData.totalLines,
-          startLine: fileData.startLine,
-          endLine: fileData.endLine,
-          highlightLines,
-          truncated: fileData.truncated,
-          updatedAt: now,
-        },
-      };
-      widgetId = fileWidget.id;
-
-      const idx = board.widgets.findIndex((item) => item.id === widgetId);
-      const widgets =
-        idx >= 0
-          ? board.widgets.map((item, i) => (i === idx ? fileWidget : item))
-          : [...board.widgets, fileWidget];
-      return { ...board, widgets };
-    });
-
-    this.broadcast(boardId, {
-      type: 'board_patch',
-      roomKey: boardId,
-      board: saved,
-      focusWidgetId: widgetId,
-      highlightWidgetId: widgetId,
-    });
-
-    return textResult({
-      ok: true,
-      boardId,
-      widgetId,
-      relPath: fileData.relPath,
-      lines: `${fileData.startLine}-${fileData.endLine}/${fileData.totalLines}`,
-    });
-  }
-
   private async handleFocusWidget(args: Record<string, unknown>): Promise<McpToolCallResult> {
-    const boardId = resolveBoardIdArg(args);
-    const widgetId = String(args.widgetId ?? '').trim();
+    const boardId = requireBoardId(args);
+    const widgetId = optionalId(args.widgetId);
     if (!widgetId) throw new Error('widgetId 不能为空');
     const board = await this.store.loadBoard(boardId);
-    const exists = board.widgets.some((w) => w.id === widgetId);
-    if (!exists) throw new Error(`白板上未找到组件：${widgetId}`);
+    if (!board.widgets.some((w) => w.id === widgetId)) {
+      throw new Error(`白板上未找到组件：${widgetId}`);
+    }
     this.broadcast(boardId, {
       type: 'board_patch',
       roomKey: boardId,
@@ -650,19 +613,29 @@ export class OpenBoardMcpServer {
   }
 
   private async handleRemoveWidget(args: Record<string, unknown>): Promise<McpToolCallResult> {
-    const boardId = resolveBoardIdArg(args);
-    const widgetId = String(args.widgetId ?? '').trim();
-    if (!widgetId) throw new Error('widgetId 不能为空');
+    const boardId = requireBoardId(args);
+    const ids = new Set<string>();
+    const single = optionalId(args.widgetId);
+    if (single) ids.add(single);
+    if (Array.isArray(args.widgetIds)) {
+      for (const item of args.widgetIds) {
+        const clean = optionalId(item);
+        if (clean) ids.add(clean);
+      }
+    }
+    if (ids.size === 0) throw new Error('请提供 widgetId 或 widgetIds');
 
     const saved = await this.store.mutateBoard(boardId, (board) => {
-      const target = board.widgets.find((w) => w.id === widgetId);
-      if (!target) throw new Error(`未找到组件：${widgetId}`);
-      if (target.locked || target.type === 'ai-chat') {
-        throw new Error('该组件受保护，不允许移除');
+      for (const id of ids) {
+        const target = board.widgets.find((w) => w.id === id);
+        if (!target) throw new Error(`未找到组件：${id}`);
+        if (target.locked || target.type === 'ai-chat') {
+          throw new Error(`组件 ${id} 受保护，不允许删除`);
+        }
       }
       return {
         ...board,
-        widgets: board.widgets.filter((w) => w.id !== widgetId),
+        widgets: board.widgets.filter((w) => !ids.has(w.id)),
       };
     });
 
@@ -671,6 +644,11 @@ export class OpenBoardMcpServer {
       roomKey: boardId,
       board: saved,
     });
-    return textResult({ ok: true, boardId, removedWidgetId: widgetId, revision: saved.revision });
+    return textResult({
+      ok: true,
+      boardId,
+      removedWidgetIds: Array.from(ids),
+      revision: saved.revision,
+    });
   }
 }

@@ -14,6 +14,7 @@ import {
   TextField,
 } from "@heroui/react";
 import type { AcpAgentProfile, PermissionMode } from "../../../core/types";
+import { useI18n } from "../../lib/i18n";
 
 interface NewSessionModalProps {
   isOpen: boolean;
@@ -39,6 +40,7 @@ export function NewSessionModal({
   onClose,
   onCreate,
 }: NewSessionModalProps) {
+  const { t } = useI18n();
   const [agentId, setAgentId] = useState(initialAgentId);
   const [cwd, setCwd] = useState(recentCwds[0] ?? "");
   const [title, setTitle] = useState("");
@@ -60,7 +62,7 @@ export function NewSessionModal({
   const handleSubmit = async () => {
     const cleanCwd = cwd.trim();
     if (!cleanCwd) {
-      setCwdError("请输入项目工作目录路径。");
+      setCwdError(t("newSession.cwdError"));
       return;
     }
     setCwdError(null);
@@ -75,7 +77,7 @@ export function NewSessionModal({
       });
       onClose();
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : "创建会话失败，请检查目录路径。");
+      setSubmitError(err instanceof Error ? err.message : t("newSession.submitError"));
     } finally {
       setSubmitting(false);
     }
@@ -93,7 +95,9 @@ export function NewSessionModal({
         <Modal.Dialog>
           <Modal.CloseTrigger />
           <Modal.Header>
-            <Modal.Heading className="text-2xl font-semibold">新建白板会话</Modal.Heading>
+            <Modal.Heading className="text-2xl font-semibold">
+              {t("newSession.title")}
+            </Modal.Heading>
           </Modal.Header>
 
           <Modal.Body className="flex flex-col gap-5 pt-2">
@@ -108,7 +112,7 @@ export function NewSessionModal({
 
             <div className="flex flex-col gap-2">
               <Label id="new-session-agent-label" className="text-sm font-medium text-foreground">
-                ACP 客户端
+                {t("newSession.agentLabel")}
               </Label>
               <Select
                 aria-labelledby="new-session-agent-label"
@@ -138,7 +142,9 @@ export function NewSessionModal({
                             variant="soft"
                             color={ag.installed ? "success" : "default"}
                           >
-                            <Chip.Label>{ag.installed ? "就绪" : "未安装"}</Chip.Label>
+                            <Chip.Label>
+                              {ag.installed ? t("common.ready") : t("common.notInstalled")}
+                            </Chip.Label>
                           </Chip>
                         </div>
                         <ListBox.ItemIndicator />
@@ -158,7 +164,9 @@ export function NewSessionModal({
                 if (cwdError && val.trim()) setCwdError(null);
               }}
             >
-              <Label className="text-sm font-medium text-foreground">项目工作目录（cwd）</Label>
+              <Label className="text-sm font-medium text-foreground">
+                {t("newSession.cwdLabel")}
+              </Label>
               <Input
                 variant="secondary"
                 placeholder="/path/to/your-project"
@@ -187,17 +195,19 @@ export function NewSessionModal({
             ) : null}
 
             <TextField fullWidth value={title} onChange={setTitle}>
-              <Label className="text-sm font-medium text-foreground">会话标题（可选）</Label>
+              <Label className="text-sm font-medium text-foreground">
+                {t("newSession.titleLabel")}
+              </Label>
               <Input
                 variant="secondary"
-                placeholder="留空则按项目目录命名"
+                placeholder={t("newSession.titlePlaceholder")}
                 className="text-base md:text-sm"
               />
             </TextField>
 
             <div className="flex flex-col gap-2">
               <Label id="new-session-perm-label" className="text-sm font-medium text-foreground">
-                工具权限模式
+                {t("newSession.permissionLabel")}
               </Label>
               <Tabs
                 selectedKey={permissionMode}
@@ -209,11 +219,11 @@ export function NewSessionModal({
                 <Tabs.ListContainer>
                   <Tabs.List aria-labelledby="new-session-perm-label">
                     <Tabs.Tab id="auto">
-                      自动放行
+                      {t("settings.permissionAuto")}
                       <Tabs.Indicator />
                     </Tabs.Tab>
                     <Tabs.Tab id="ask">
-                      逐项审批
+                      {t("settings.permissionAsk")}
                       <Tabs.Indicator />
                     </Tabs.Tab>
                   </Tabs.List>
@@ -224,7 +234,7 @@ export function NewSessionModal({
 
           <Modal.Footer>
             <Button variant="ghost" onPress={onClose} isDisabled={submitting}>
-              取消
+              {t("common.cancel")}
             </Button>
             <Button
               variant="primary"
@@ -233,7 +243,7 @@ export function NewSessionModal({
               onPress={() => void handleSubmit()}
             >
               {submitting ? <Spinner size="sm" color="current" /> : null}
-              <span>创建并进入白板</span>
+              <span>{t("newSession.submit")}</span>
             </Button>
           </Modal.Footer>
         </Modal.Dialog>

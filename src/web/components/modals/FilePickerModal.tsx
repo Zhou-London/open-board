@@ -12,6 +12,7 @@ import {
 import { ChevronLeft, FileCode2, Folder } from "lucide-react";
 import type { FileListResponse, FileTreeEntry } from "../../../core/types";
 import { api } from "../../lib/api";
+import { useI18n } from "../../lib/i18n";
 
 interface FilePickerModalProps {
   isOpen: boolean;
@@ -26,6 +27,7 @@ export function FilePickerModal({
   onClose,
   onPickFile,
 }: FilePickerModalProps) {
+  const { t } = useI18n();
   const [currentDir, setCurrentDir] = useState("");
   const [listing, setListing] = useState<FileListResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -41,18 +43,16 @@ export function FilePickerModal({
         setListing(res);
         setCurrentDir(res.dir);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "读取目录失败，请重试。");
+        setError(err instanceof Error ? err.message : t("filePicker.loadError"));
       } finally {
         setLoading(false);
       }
     },
-    [boardId],
+    [boardId, t],
   );
 
   useEffect(() => {
-    if (isOpen) {
-      void loadDir("");
-    }
+    if (isOpen) void loadDir("");
   }, [isOpen, loadDir]);
 
   const handleUp = () => {
@@ -73,7 +73,7 @@ export function FilePickerModal({
       await onPickFile(entry.relPath);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "打开文件失败。");
+      setError(err instanceof Error ? err.message : t("filePicker.openError"));
     } finally {
       setPickingPath(null);
     }
@@ -91,7 +91,7 @@ export function FilePickerModal({
         <Modal.Dialog>
           <Modal.CloseTrigger />
           <Modal.Header>
-            <Modal.Heading className="text-2xl font-semibold">贴出代码/文件预览</Modal.Heading>
+            <Modal.Heading className="text-2xl font-semibold">{t("filePicker.title")}</Modal.Heading>
           </Modal.Header>
 
           <Modal.Body className="flex flex-col gap-4 pt-2">
@@ -102,14 +102,16 @@ export function FilePickerModal({
                     isIconOnly
                     size="sm"
                     variant="secondary"
-                    aria-label="返回上一级目录"
+                    aria-label={t("filePicker.upDir")}
                     onPress={handleUp}
                   >
                     <ChevronLeft className="size-4" aria-hidden="true" />
                   </Button>
                 ) : null}
                 <span className="font-mono text-xs text-muted truncate">
-                  {listing?.cwd ? `${listing.cwd}${currentDir ? `/${currentDir}` : ""}` : "工作目录"}
+                  {listing?.cwd
+                    ? `${listing.cwd}${currentDir ? `/${currentDir}` : ""}`
+                    : t("filePicker.workspace")}
                 </span>
               </div>
             </div>
@@ -131,7 +133,7 @@ export function FilePickerModal({
               </div>
             ) : !listing || listing.entries.length === 0 ? (
               <EmptyState className="py-8 text-center">
-                <p className="text-sm text-muted m-0">当前目录暂无可预览文件</p>
+                <p className="text-sm text-muted m-0">{t("filePicker.empty")}</p>
               </EmptyState>
             ) : (
               <ScrollShadow className="max-h-80">
@@ -174,7 +176,7 @@ export function FilePickerModal({
 
           <Modal.Footer>
             <Button variant="ghost" onPress={onClose}>
-              关闭
+              {t("common.close")}
             </Button>
           </Modal.Footer>
         </Modal.Dialog>

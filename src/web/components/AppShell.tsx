@@ -2,7 +2,8 @@ import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button, Dropdown, Label, Separator, Tooltip } from "@heroui/react";
 import { ArrowLeft, MoreHorizontal, Moon, Settings, Sun } from "lucide-react";
-import { useStudioSettings } from "../lib/settings";
+import { useI18n } from "../lib/i18n";
+import { useOpenBoardSettings } from "../lib/settings";
 import { useTheme } from "../lib/theme";
 import { SettingsModal } from "./modals/SettingsModal";
 
@@ -26,7 +27,7 @@ interface AppShellProps {
 export function AppShell({
   title,
   backTo,
-  backLabel = "返回",
+  backLabel,
   headerMeta,
   headerActions,
   mobileOverflowItems,
@@ -35,7 +36,8 @@ export function AppShell({
 }: AppShellProps) {
   const navigate = useNavigate();
   const { resolved } = useTheme();
-  const { updateSettings } = useStudioSettings();
+  const { updateSettings } = useOpenBoardSettings();
+  const { t } = useI18n();
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const handleToggleTheme = () => {
@@ -45,7 +47,8 @@ export function AppShell({
     });
   };
 
-  const themeMenuLabel = resolved === "dark" ? "浅色模式" : "深色模式";
+  const resolvedBackLabel = backLabel ?? t("common.back");
+  const themeMenuLabel = resolved === "dark" ? t("shell.lightMode") : t("shell.darkMode");
   const pageMobileItems = mobileOverflowItems ?? [];
   const hasUnifiedMobileActions = mobileOverflowItems !== undefined;
 
@@ -65,13 +68,13 @@ export function AppShell({
                 isIconOnly
                 variant="ghost"
                 size="sm"
-                aria-label={backLabel}
+                aria-label={resolvedBackLabel}
                 onPress={() => navigate(backTo)}
               >
                 <ArrowLeft className="size-4" aria-hidden="true" />
               </Button>
               <Tooltip.Content>
-                <p>{backLabel}</p>
+                <p>{resolvedBackLabel}</p>
               </Tooltip.Content>
             </Tooltip>
           ) : null}
@@ -98,14 +101,13 @@ export function AppShell({
             </div>
           ) : null}
 
-          {/* <480px: single unified overflow menu keeping narrow headers spacious */}
           <div className="flex xs:hidden items-center gap-1">
             <Dropdown>
               <Button
                 isIconOnly
                 variant="ghost"
                 size="sm"
-                aria-label="更多操作"
+                aria-label={t("common.moreActions")}
                 data-app-mobile-menu="true"
               >
                 <MoreHorizontal className="size-4" aria-hidden="true" />
@@ -129,10 +131,10 @@ export function AppShell({
                     </Dropdown.Item>
                   ))}
                   {pageMobileItems.length > 0 ? <Separator /> : null}
-                  <Dropdown.Item id="__settings__" textValue="工作台设置">
+                  <Dropdown.Item id="__settings__" textValue={t("shell.workspaceSettings")}>
                     <span className="flex items-center gap-2">
                       <Settings className="size-4 text-muted" aria-hidden="true" />
-                      <Label>工作台设置</Label>
+                      <Label>{t("shell.workspaceSettings")}</Label>
                     </span>
                   </Dropdown.Item>
                   <Dropdown.Item id="__theme__" textValue={themeMenuLabel}>
@@ -150,20 +152,20 @@ export function AppShell({
             </Dropdown>
           </div>
 
-          {/* >=480px: direct Settings + Theme buttons */}
           <div className="hidden xs:flex items-center gap-2">
             <Tooltip delay={400}>
               <Button
                 isIconOnly
                 variant="ghost"
                 size="sm"
-                aria-label="设置"
+                aria-label={t("shell.settings")}
+                data-testid="open-settings-btn"
                 onPress={() => setSettingsOpen(true)}
               >
                 <Settings className="size-4" aria-hidden="true" />
               </Button>
               <Tooltip.Content>
-                <p>设置</p>
+                <p>{t("shell.settings")}</p>
               </Tooltip.Content>
             </Tooltip>
 
@@ -172,7 +174,7 @@ export function AppShell({
                 isIconOnly
                 variant="ghost"
                 size="sm"
-                aria-label={resolved === "dark" ? "切换到浅色模式" : "切换到深色模式"}
+                aria-label={resolved === "dark" ? t("shell.switchToLight") : t("shell.switchToDark")}
                 onPress={handleToggleTheme}
               >
                 {resolved === "dark" ? (

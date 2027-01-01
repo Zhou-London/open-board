@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import {
   Alert,
@@ -10,21 +10,21 @@ import {
   Popover,
   Separator,
   Skeleton,
+  Tooltip,
   toast,
 } from "@heroui/react";
 import {
+  Blocks,
+  BookmarkPlus,
   BookOpen,
   ChevronDown,
-  ClipboardCheck,
   FileCode2,
-  FileText,
   MessageSquare,
   MoreHorizontal,
   PenLine,
   RefreshCw,
   Shield,
   ShieldCheck,
-  Sparkles,
   StickyNote,
 } from "lucide-react";
 import type {
@@ -35,113 +35,58 @@ import type {
   CardWidget as CardWidgetType,
   FilePreviewWidget as FilePreviewWidgetType,
   InkGroupWidget as InkGroupWidgetType,
-  InteractiveWebWidget as InteractiveWebWidgetType,
   PermissionMode,
   PermissionRequestEvent,
+  PromoteWidgetRequest,
   SketchStroke,
-  SketchWidget as SketchWidgetType,
-  SketchWidgetData,
   Widget,
   WidgetLayout,
+  WidgetManifest,
   WidgetType,
   WsEvent,
 } from "../../core/types";
 import { AppShell, type AppShellOverflowItem } from "../components/AppShell";
-import {
-  InfiniteBoard,
-  type FocusWidgetRequest,
-} from "../components/canvas/InfiniteBoard";
+import { FramelessWidgetFrame } from "../components/canvas/FramelessWidgetFrame";
+import { InfiniteBoard, type FocusWidgetRequest } from "../components/canvas/InfiniteBoard";
 import { InkGroupFrame, InkGroupMobileView } from "../components/canvas/InkGroupFrame";
 import type { BoardTool, StrokeWidthTier } from "../components/canvas/PaletteWidget";
 import { WidgetFrame, type OverflowMenuItem } from "../components/canvas/WidgetFrame";
 import { FilePickerModal } from "../components/modals/FilePickerModal";
 import { NewCardModal } from "../components/modals/NewCardModal";
 import { PermissionModal } from "../components/modals/PermissionModal";
+import { PromoteWidgetModal } from "../components/modals/PromoteWidgetModal";
+import { WidgetLibraryModal } from "../components/modals/WidgetLibraryModal";
 import { AiChatWidget } from "../components/widgets/AiChatWidget";
-import { CardWidget } from "../components/widgets/CardWidget";
-import { FilePreviewWidget } from "../components/widgets/FilePreviewWidget";
-import { InteractiveWebWidget } from "../components/widgets/InteractiveWebWidget";
-import { SketchWidget } from "../components/widgets/SketchWidget";
 import { ApiError, api } from "../lib/api";
-import { getObserveStateLabel, getWidgetTypeLabel } from "../lib/labels";
+import { useI18n } from "../lib/i18n";
+import {
+  getObserveStateLabel,
+  getPermissionModeLabel,
+  getWidgetTypeLabel,
+} from "../lib/labels";
 import {
   boundsIntersect,
   computeStrokesBounds,
   renderInkGroupToPngDataUrl,
-  renderSketchToPngDataUrl,
   shiftStroke,
   strokeHitByEraser,
   useIsDesktopBoard,
 } from "../lib/media";
-import { useStudioSettings } from "../lib/settings";
-import { useStudioSocket } from "../lib/ws";
-
-export interface BoardPagePluginContext {
-  board: BoardState;
-  isStreaming: boolean;
-  setBoard: Dispatch<SetStateAction<BoardState | null>>;
-  refreshBoard: () => Promise<void>;
-  mutateBoard: (updater: (prev: BoardState) => BoardState, persist?: boolean) => void;
-  flushPendingBoardSave: () => Promise<void>;
-  requestFocus: (widgetId: string, targetZoom?: number) => void;
-  startDrawingFromWidget: () => void;
-}
+import { useOpenBoardSettings } from "../lib/settings";
+import { useTheme } from "../lib/theme";
+import { useBoardSocket } from "../lib/ws";
+import { WidgetPluginRenderer } from "../widgets/runtime";
+import type { WidgetHost } from "../widgets/sdk";
 
 export interface BoardPageProps {
   boardIdOverride?: string;
   titleOverride?: string;
   backTo?: string;
   backLabel?: string;
-  headerMeta?: ReactNode;
-  slug?: string;
-  assetBaseUrl?: string;
-  extraOverflowItems?: AppShellOverflowItem[];
-  loadBoardOverride?: () => Promise<BoardState>;
-  renderCustomWidget?: (
-    widget: Widget,
-    ctx: { isInteractingBoard: boolean; onStartDrawing: () => void },
-  ) => ReactNode;
-  renderWidgetHeaderExtra?: (widget: Widget) => ReactNode;
-  getWidgetOverflowItems?: (widget: Widget) => OverflowMenuItem[];
-  renderBoardOverlay?: (ctx: BoardPagePluginContext) => ReactNode;
-  renderExtraModals?: (ctx: BoardPagePluginContext) => ReactNode;
-  mobilePopoverHeaderSummary?: ReactNode;
-  renderMobileWidgetBadge?: (widget: Widget) => ReactNode;
-  onSendChatIntent?: (params: {
-    text?: string;
-    audioBase64?: string;
-    audioMimeType?: string;
-  }) => Promise<void>;
-  onSendPenIdleIntent?: (params: {
-    sketchWidgetId: string;
-    sketchRevision: number;
-    imageBase64: string;
-    imageMimeType: string;
-  }) => Promise<void>;
-  onCustomWsEvent?: (
-    event: WsEvent,
-    ctx: {
-      setBoard: Dispatch<SetStateAction<BoardState | null>>;
-      refreshBoard: () => Promise<void>;
-    },
-  ) => void;
-  onBoardLoaded?: (board: BoardState) => void;
 }
 
 function isInkGroupWidget(w: Widget): w is InkGroupWidgetType {
   return w.type === "ink-group";
-}
-
-function isSketchWidget(w: Widget): w is SketchWidgetType {
-  return w.type === "sketch";
-}
-
-function isFilePreviewWidget(w: Widget): w is FilePreviewWidgetType {
-  return w.type === "file-preview";
-}
-
-function isInteractiveWebWidget(w: Widget): w is InteractiveWebWidgetType {
-  return w.type === "interactive-web";
 }
 
 function findNextZ(widgets: Widget[]): number {
@@ -169,14 +114,13 @@ function packInkGroupFromBoardStrokes(
   const w = Math.max(96, Math.ceil(bounds.maxX - bounds.minX + pad * 2));
   const h = Math.max(96, Math.ceil(bounds.maxY - bounds.minY + pad * 2));
   const localStrokes = boardStrokes.map((st) => shiftStroke(st, -originX, -originY));
-  const now = new Date().toISOString();
   return {
     id,
     type: "ink-group",
     title,
     layout: { x: originX, y: originY, w, h, z },
     createdAt,
-    updatedAt: now,
+    updatedAt: new Date().toISOString(),
     createdBy: "user",
     data: {
       strokes: localStrokes,
@@ -191,21 +135,13 @@ function renderWidgetTypeIcon(type: WidgetType, className = "size-4 shrink-0") {
     case "ai-chat":
       return <MessageSquare className={className} aria-hidden="true" />;
     case "card":
-    case "knowledge-card":
       return <BookOpen className={className} aria-hidden="true" />;
-    case "interactive-web":
-      return <Sparkles className={className} aria-hidden="true" />;
     case "file-preview":
       return <FileCode2 className={className} aria-hidden="true" />;
     case "ink-group":
-    case "sketch":
       return <PenLine className={className} aria-hidden="true" />;
-    case "quiz":
-      return <ClipboardCheck className={className} aria-hidden="true" />;
-    case "note":
-      return <FileText className={className} aria-hidden="true" />;
     default:
-      return <StickyNote className={className} aria-hidden="true" />;
+      return <Blocks className={className} aria-hidden="true" />;
   }
 }
 
@@ -213,49 +149,37 @@ export function BoardPage({
   boardIdOverride,
   titleOverride,
   backTo = "/",
-  backLabel = "返回会话列表",
-  headerMeta,
-  slug,
-  assetBaseUrl,
-  extraOverflowItems = [],
-  loadBoardOverride,
-  renderCustomWidget,
-  renderWidgetHeaderExtra,
-  getWidgetOverflowItems,
-  renderBoardOverlay,
-  renderExtraModals,
-  mobilePopoverHeaderSummary,
-  renderMobileWidgetBadge,
-  onSendChatIntent,
-  onSendPenIdleIntent,
-  onCustomWsEvent,
-  onBoardLoaded,
-}: BoardPageProps) {
+  backLabel,
+}: BoardPageProps = {}) {
   const params = useParams();
   const boardId = boardIdOverride ?? (params.boardId ? decodeURIComponent(params.boardId) : "");
   const isDesktop = useIsDesktopBoard();
-  const { settings } = useStudioSettings();
+  const { settings } = useOpenBoardSettings();
+  const { resolved: theme } = useTheme();
+  const { locale, t } = useI18n();
 
   const [board, setBoard] = useState<BoardState | null>(null);
+  const [manifests, setManifests] = useState<WidgetManifest[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [isStreaming, setIsStreaming] = useState(false);
+  const [fileSyncVersion, setFileSyncVersion] = useState(0);
   const [fullscreenWidgetId, setFullscreenWidgetId] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<FocusWidgetRequest | null>(null);
   const [highlightWidgetId, setHighlightWidgetId] = useState<string | null>(null);
   const [activeMobileWidgetId, setActiveMobileWidgetId] = useState<string | null>(null);
   const [mobileSwitcherOpen, setMobileSwitcherOpen] = useState(false);
   const [mobileNewWidgetIds, setMobileNewWidgetIds] = useState<Set<string>>(new Set());
-  const [isWidgetDragging, setIsWidgetDragging] = useState(false);
-  const [selectedInkGroupId, setSelectedInkGroupId] = useState<string | null>(null);
+  const [selectedCanvasWidgetId, setSelectedCanvasWidgetId] = useState<string | null>(null);
   const [permissionRequest, setPermissionRequest] =
     useState<PermissionRequestEvent | null>(null);
 
   const [filePickerOpen, setFilePickerOpen] = useState(false);
   const [newCardOpen, setNewCardOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [promotingManifest, setPromotingManifest] = useState<WidgetManifest | null>(null);
 
-  // Palette tool state
   const [activeTool, setActiveTool] = useState<BoardTool>("select");
   const [colorToken, setColorToken] = useState<string>("ink");
   const [sizeTier, setSizeTier] = useState<StrokeWidthTier>("medium");
@@ -264,77 +188,89 @@ export function BoardPage({
 
   const boardRef = useRef<BoardState | null>(null);
   boardRef.current = board;
-  const isStreamingRef = useRef<boolean>(false);
+  const isStreamingRef = useRef(false);
   isStreamingRef.current = isStreaming;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
-  const onBoardLoadedRef = useRef(onBoardLoaded);
-  onBoardLoadedRef.current = onBoardLoaded;
-  const onCustomWsEventRef = useRef(onCustomWsEvent);
-  onCustomWsEventRef.current = onCustomWsEvent;
-  const loadBoardOverrideRef = useRef(loadBoardOverride);
-  loadBoardOverrideRef.current = loadBoardOverride;
 
   const saveTimerRef = useRef<number | null>(null);
   const pendingSaveBoardRef = useRef<BoardState | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const penIdleTimerRef = useRef<number | null>(null);
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
-  const focusSeqRef = useRef<number>(0);
+  const focusSeqRef = useRef(0);
   const inkUndoStackRef = useRef<InkGroupWidgetType[][]>([]);
   const inkRedoStackRef = useRef<InkGroupWidgetType[][]>([]);
+
+  const manifestMap = useMemo(() => {
+    const map = new Map<string, WidgetManifest>();
+    for (const m of manifests) map.set(m.type, m);
+    return map;
+  }, [manifests]);
+
+  const boardLocalManifests = useMemo(
+    () => manifests.filter((m) => m.scope === "board"),
+    [manifests],
+  );
 
   const requestFocus = useCallback((widgetId: string, targetZoom?: number) => {
     focusSeqRef.current += 1;
     setFocusRequest({ widgetId, seq: focusSeqRef.current, targetZoom });
   }, []);
 
-  const handleFocusHandled = useCallback(() => {
-    setFocusRequest(null);
-  }, []);
+  const handleFocusHandled = useCallback(() => setFocusRequest(null), []);
 
   const triggerHighlight = useCallback((widgetId: string | undefined) => {
     if (!widgetId) return;
     setHighlightWidgetId(widgetId);
-    if (highlightTimerRef.current !== null) {
-      window.clearTimeout(highlightTimerRef.current);
-    }
+    if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
     highlightTimerRef.current = window.setTimeout(() => {
       setHighlightWidgetId(null);
       highlightTimerRef.current = null;
     }, 900);
   }, []);
 
+  const loadManifests = useCallback(async () => {
+    if (!boardId) return;
+    try {
+      const res = await api.getBoardWidgets(boardId);
+      setManifests(res.widgets);
+    } catch {
+      // Non-fatal: built-ins still render
+    }
+  }, [boardId]);
+
   const loadBoard = useCallback(async () => {
     if (!boardId) return;
     setLoading(true);
     setError(null);
     try {
-      const loaded = loadBoardOverrideRef.current
-        ? await loadBoardOverrideRef.current()
-        : (await api.getBoard(boardId)).board;
+      const [boardRes, widgetRes] = await Promise.all([
+        api.getBoard(boardId),
+        api.getBoardWidgets(boardId).catch(() => ({ widgets: [] as WidgetManifest[] })),
+      ]);
+      const loaded = boardRes.board;
       setBoard(loaded);
-      onBoardLoadedRef.current?.(loaded);
-      const visible = loaded.widgets.filter((w) => !w.collapsed);
-      const chatWidget = visible.find((w) => w.type === "ai-chat");
+      setManifests(widgetRes.widgets);
+      const chatWidget = loaded.widgets.find((w) => w.type === "ai-chat");
       setActiveMobileWidgetId(
         (prev) =>
-          (prev && visible.some((w) => w.id === prev) ? prev : null) ??
+          (prev && loaded.widgets.some((w) => w.id === prev) ? prev : null) ??
           chatWidget?.id ??
-          visible[0]?.id ??
+          loaded.widgets[0]?.id ??
           null,
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : "加载白板失败，请重试。");
+      setError(err instanceof Error ? err.message : t("board.loadError"));
     } finally {
       setLoading(false);
     }
-  }, [boardId]);
+  }, [boardId, t]);
 
   useEffect(() => {
     setFullscreenWidgetId(null);
     setPermissionRequest(null);
-    setSelectedInkGroupId(null);
+    setSelectedCanvasWidgetId(null);
     setMobileNewWidgetIds(new Set());
     inkUndoStackRef.current = [];
     inkRedoStackRef.current = [];
@@ -378,11 +314,7 @@ export function BoardPage({
           }
           setBoard((curr) =>
             curr
-              ? {
-                  ...curr,
-                  revision: res.board.revision,
-                  updatedAt: res.board.updatedAt,
-                }
+              ? { ...curr, revision: res.board.revision, updatedAt: res.board.updatedAt }
               : res.board,
           );
         } catch (err) {
@@ -413,25 +345,19 @@ export function BoardPage({
     }
     const pending = pendingSaveBoardRef.current;
     pendingSaveBoardRef.current = null;
-    if (pending) {
-      await commitBoardToServer(pending);
-    }
+    if (pending) await commitBoardToServer(pending);
   }, [commitBoardToServer]);
 
   const scheduleBoardSave = useCallback(
     (nextBoard: BoardState) => {
       if (!boardId) return;
       pendingSaveBoardRef.current = nextBoard;
-      if (saveTimerRef.current !== null) {
-        window.clearTimeout(saveTimerRef.current);
-      }
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
         const snapshot = pendingSaveBoardRef.current;
         pendingSaveBoardRef.current = null;
-        if (snapshot) {
-          void commitBoardToServer(snapshot);
-        }
+        if (snapshot) void commitBoardToServer(snapshot);
       }, 360);
     },
     [boardId, commitBoardToServer],
@@ -492,35 +418,57 @@ export function BoardPage({
 
         try {
           await flushPendingBoardSave();
-          if (onSendPenIdleIntent) {
-            await onSendPenIdleIntent({
-              sketchWidgetId: target.id,
-              sketchRevision: target.data.revision,
-              imageBase64: png,
-              imageMimeType: "image/png",
-            });
-          } else {
-            await api.sendBoardIntent(boardId, {
-              intent: "pen_idle_observe",
-              sketchWidgetId: target.id,
-              sketchRevision: target.data.revision,
-              imageBase64: png,
-              imageMimeType: "image/png",
-            });
-          }
+          await api.sendBoardIntent(boardId, {
+            intent: "pen_idle_observe",
+            sketchWidgetId: target.id,
+            sketchRevision: target.data.revision,
+            imageBase64: png,
+            imageMimeType: "image/png",
+          });
         } catch {
-          // Silent background observe must never interrupt user flow
+          // Silent background observe must never interrupt drawing
         }
       }, delay);
     },
-    [boardId, cancelPenIdleTimer, flushPendingBoardSave, onSendPenIdleIntent],
+    [boardId, cancelPenIdleTimer, flushPendingBoardSave],
   );
 
-  // WebSocket handler
+  const updateAssistantMessage = useCallback(
+    (
+      messageId: string | undefined,
+      updater: (msg: AiChatWidgetType["data"]["messages"][number]) => AiChatWidgetType["data"]["messages"][number],
+      createFallback?: () => AiChatWidgetType["data"]["messages"][number],
+    ) => {
+      setBoard((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          widgets: prev.widgets.map((w) => {
+            if (w.type !== "ai-chat") return w;
+            const chat = w as AiChatWidgetType;
+            const messages = [...chat.data.messages];
+            let idx = messageId ? messages.findIndex((m) => m.id === messageId) : -1;
+            if (idx === -1) {
+              const revIdx = [...messages].reverse().findIndex((m) => m.role === "assistant");
+              if (revIdx !== -1) idx = messages.length - 1 - revIdx;
+            }
+            if (idx >= 0) {
+              messages[idx] = updater(messages[idx]);
+            } else if (createFallback) {
+              messages.push(createFallback());
+            } else {
+              return w;
+            }
+            return { ...chat, data: { ...chat.data, messages } };
+          }),
+        };
+      });
+    },
+    [],
+  );
+
   const handleWsEvent = useCallback(
     (event: WsEvent) => {
-      onCustomWsEventRef.current?.(event, { setBoard, refreshBoard: loadBoard });
-
       switch (event.type) {
         case "board_patch": {
           if (event.roomKey !== boardId) return;
@@ -551,10 +499,20 @@ export function BoardPage({
                 };
 
           setBoard(mergedBoard);
+
+          const nextIds = new Set(mergedBoard.widgets.map((w) => w.id));
+          setFullscreenWidgetId((curr) => (curr && !nextIds.has(curr) ? null : curr));
+          setSelectedCanvasWidgetId((curr) => (curr && !nextIds.has(curr) ? null : curr));
+          setActiveMobileWidgetId((curr) =>
+            curr && nextIds.has(curr)
+              ? curr
+              : mergedBoard.widgets.find((w) => w.type === "ai-chat")?.id ??
+                mergedBoard.widgets[0]?.id ??
+                null,
+          );
+
           if (event.focusWidgetId) {
-            const focused = mergedBoard.widgets.find(
-              (w) => w.id === event.focusWidgetId && !w.collapsed,
-            );
+            const focused = mergedBoard.widgets.find((w) => w.id === event.focusWidgetId);
             if (focused) {
               requestFocus(event.focusWidgetId);
               if (!isDesktop && !prevIds.has(event.focusWidgetId)) {
@@ -563,12 +521,17 @@ export function BoardPage({
                   next.add(event.focusWidgetId!);
                   return next;
                 });
-                toast.info(`已生成：${focused.title}`);
+                toast.info(t("board.updatedWidget", { title: focused.title }));
               }
             }
           }
-          if (event.highlightWidgetId) {
-            triggerHighlight(event.highlightWidgetId);
+          if (event.highlightWidgetId) triggerHighlight(event.highlightWidgetId);
+          break;
+        }
+
+        case "widget_registry_changed": {
+          if (event.roomKey === boardId || event.roomKey === "global") {
+            void loadManifests();
           }
           break;
         }
@@ -584,26 +547,24 @@ export function BoardPage({
               widgets: prev.widgets.map((w) => {
                 if (w.type !== "ai-chat") return w;
                 const chat = w as AiChatWidgetType;
-                const exists = chat.data.messages.some((m) => m.id === msgId);
+                if (chat.data.messages.some((m) => m.id === msgId)) return w;
                 return {
                   ...chat,
                   data: {
                     ...chat.data,
                     activeTurnId: event.turnId,
-                    messages: exists
-                      ? chat.data.messages
-                      : [
-                          ...chat.data.messages,
-                          {
-                            id: msgId,
-                            role: "assistant",
-                            text: "",
-                            createdAt: new Date().toISOString(),
-                            intent: event.intent,
-                            streaming: true,
-                            toolEvents: [],
-                          },
-                        ],
+                    messages: [
+                      ...chat.data.messages,
+                      {
+                        id: msgId,
+                        role: "assistant",
+                        text: "",
+                        createdAt: new Date().toISOString(),
+                        intent: event.intent,
+                        streaming: true,
+                        toolEvents: [],
+                      },
+                    ],
                   },
                 };
               }),
@@ -612,65 +573,65 @@ export function BoardPage({
           break;
         }
 
+        case "ai_thought_chunk": {
+          if (event.roomKey !== boardId) return;
+          setIsStreaming(true);
+          updateAssistantMessage(
+            event.messageId,
+            (m) => ({ ...m, thought: event.fullThought, streaming: true }),
+            () => ({
+              id: event.messageId,
+              role: "assistant",
+              text: "",
+              thought: event.fullThought,
+              createdAt: new Date().toISOString(),
+              streaming: true,
+              toolEvents: [],
+            }),
+          );
+          break;
+        }
+
+        case "ai_plan_update": {
+          if (event.roomKey !== boardId) return;
+          updateAssistantMessage(event.messageId, (m) => ({ ...m, plan: event.entries }));
+          break;
+        }
+
         case "ai_chunk": {
           if (event.roomKey !== boardId) return;
           setIsStreaming(true);
-          setBoard((prev) => {
-            if (!prev) return prev;
-            return {
-              ...prev,
-              widgets: prev.widgets.map((w) => {
-                if (w.type !== "ai-chat") return w;
-                const chat = w as AiChatWidgetType;
-                const found = chat.data.messages.some((m) => m.id === event.messageId);
-                const messages = found
-                  ? chat.data.messages.map((m) =>
-                      m.id === event.messageId
-                        ? { ...m, text: event.fullText, streaming: true }
-                        : m,
-                    )
-                  : [
-                      ...chat.data.messages,
-                      {
-                        id: event.messageId,
-                        role: "assistant" as const,
-                        text: event.fullText,
-                        createdAt: new Date().toISOString(),
-                        streaming: true,
-                        toolEvents: [],
-                      },
-                    ];
-                return { ...chat, data: { ...chat.data, messages } };
-              }),
-            };
-          });
+          updateAssistantMessage(
+            event.messageId,
+            (m) => ({ ...m, text: event.fullText, streaming: true }),
+            () => ({
+              id: event.messageId,
+              role: "assistant",
+              text: event.fullText,
+              createdAt: new Date().toISOString(),
+              streaming: true,
+              toolEvents: [],
+            }),
+          );
           break;
         }
 
         case "ai_tool_event": {
           if (event.roomKey !== boardId) return;
-          setBoard((prev) => {
-            if (!prev) return prev;
-            return {
-              ...prev,
-              widgets: prev.widgets.map((w) => {
-                if (w.type !== "ai-chat") return w;
-                const chat = w as AiChatWidgetType;
-                const messages = [...chat.data.messages];
-                const revIdx = [...messages].reverse().findIndex((m) => m.role === "assistant");
-                if (revIdx === -1) return w;
-                const idx = messages.length - 1 - revIdx;
-                const target = messages[idx];
-                const prevTools = target.toolEvents ?? [];
-                const exists = prevTools.some((t) => t.id === event.tool.id);
-                const nextTools = exists
-                  ? prevTools.map((t) => (t.id === event.tool.id ? event.tool : t))
-                  : [...prevTools, event.tool];
-                messages[idx] = { ...target, toolEvents: nextTools };
-                return { ...chat, data: { ...chat.data, messages } };
-              }),
-            };
+          updateAssistantMessage(event.messageId, (target) => {
+            const prevTools = target.toolEvents ?? [];
+            const exists = prevTools.some((t) => t.id === event.tool.id);
+            const nextTools = exists
+              ? prevTools.map((t) => (t.id === event.tool.id ? event.tool : t))
+              : [...prevTools, event.tool];
+            return { ...target, toolEvents: nextTools };
           });
+          if (
+            event.tool.status === "completed" &&
+            ["edit", "write", "execute"].includes((event.tool.kind ?? "").toLowerCase())
+          ) {
+            setFileSyncVersion((v) => v + 1);
+          }
           break;
         }
 
@@ -692,7 +653,7 @@ export function BoardPage({
                     activeTurnId: null,
                     messages: chat.data.messages.map((m) =>
                       !event.messageId || m.id === event.messageId
-                        ? { ...m, streaming: false }
+                        ? { ...m, streaming: false, turnDurationMs: event.durationMs ?? m.turnDurationMs }
                         : m,
                     ),
                   },
@@ -717,7 +678,7 @@ export function BoardPage({
                   };
                 }
                 if (
-                  (w.type === "sketch" || w.type === "ink-group") &&
+                  w.type === "ink-group" &&
                   event.sketchWidgetId === w.id &&
                   typeof event.revision === "number" &&
                   (event.state === "seen" || event.state === "annotated")
@@ -749,30 +710,33 @@ export function BoardPage({
         }
 
         case "error": {
-          if (!event.roomKey || event.roomKey === boardId) {
-            toast.danger(event.message);
-          }
+          if (!event.roomKey || event.roomKey === boardId) toast.danger(event.message);
           break;
         }
       }
     },
-    [boardId, isDesktop, cancelPendingBoardSave, requestFocus, triggerHighlight, loadBoard],
+    [
+      boardId,
+      isDesktop,
+      cancelPendingBoardSave,
+      requestFocus,
+      triggerHighlight,
+      loadManifests,
+      updateAssistantMessage,
+      t,
+    ],
   );
 
-  useStudioSocket(boardId || null, handleWsEvent);
+  useBoardSocket(boardId || null, handleWsEvent);
 
-  const visibleWidgets = useMemo(
-    () => (board?.widgets ?? []).filter((w) => !w.collapsed),
-    [board?.widgets],
-  );
-
+  const widgets = board?.widgets ?? [];
   const aiChatWidget = useMemo(
-    () => visibleWidgets.find((w): w is AiChatWidgetType => w.type === "ai-chat") ?? null,
-    [visibleWidgets],
+    () => widgets.find((w): w is AiChatWidgetType => w.type === "ai-chat") ?? null,
+    [widgets],
   );
 
   const pushInkHistorySnapshot = useCallback((currBoard: BoardState) => {
-    const groups = currBoard.widgets.filter((w): w is InkGroupWidgetType => w.type === "ink-group");
+    const groups = currBoard.widgets.filter(isInkGroupWidget);
     inkUndoStackRef.current.push(JSON.parse(JSON.stringify(groups)) as InkGroupWidgetType[]);
     if (inkUndoStackRef.current.length > 30) inkUndoStackRef.current.shift();
     inkRedoStackRef.current = [];
@@ -781,9 +745,7 @@ export function BoardPage({
   }, []);
 
   const handleViewportCommit = useCallback(
-    (viewport: BoardViewport) => {
-      mutateBoard((prev) => ({ ...prev, viewport }));
-    },
+    (viewport: BoardViewport) => mutateBoard((prev) => ({ ...prev, viewport })),
     [mutateBoard],
   );
 
@@ -816,6 +778,24 @@ export function BoardPage({
     [mutateBoard],
   );
 
+  const handleUpdateWidgetData = useCallback(
+    (widgetId: string, patch: Record<string, unknown>) => {
+      mutateBoard((prev) => ({
+        ...prev,
+        widgets: prev.widgets.map((w) =>
+          w.id === widgetId
+            ? ({
+                ...w,
+                updatedAt: new Date().toISOString(),
+                data: { ...(w.data as Record<string, unknown>), ...patch },
+              } as Widget)
+            : w,
+        ),
+      }));
+    },
+    [mutateBoard],
+  );
+
   const handleRemoveWidget = useCallback(
     (widgetId: string) => {
       mutateBoard((prev) => ({
@@ -823,7 +803,7 @@ export function BoardPage({
         widgets: prev.widgets.filter((w) => w.id !== widgetId),
       }));
       setFullscreenWidgetId((curr) => (curr === widgetId ? null : curr));
-      setSelectedInkGroupId((curr) => (curr === widgetId ? null : curr));
+      setSelectedCanvasWidgetId((curr) => (curr === widgetId ? null : curr));
     },
     [mutateBoard],
   );
@@ -831,12 +811,13 @@ export function BoardPage({
   const handleChangePermissionMode = useCallback(
     (mode: PermissionMode) => {
       mutateBoard((prev) => ({ ...prev, permissionMode: mode }));
-      toast.success(`已切换为「${mode === "auto" ? "自动放行" : "逐项审批"}」权限`);
+      toast.success(
+        t("board.permissionSwitched", { mode: getPermissionModeLabel(mode, locale) }),
+      );
     },
-    [mutateBoard],
+    [mutateBoard, locale, t],
   );
 
-  // Freehand Ink handlers
   const handleBackgroundStrokeComplete = useCallback(
     (boardStroke: SketchStroke) => {
       const current = boardRef.current;
@@ -846,19 +827,19 @@ export function BoardPage({
       const strokeBounds = computeStrokesBounds([boardStroke]);
       if (!strokeBounds) return;
 
-      const existingGroups = current.widgets.filter(
-        (w): w is InkGroupWidgetType => w.type === "ink-group" && !w.collapsed,
+      const existingGroups = current.widgets.filter(isInkGroupWidget);
+      const nearby = existingGroups.find((grp) =>
+        boundsIntersect(
+          {
+            minX: grp.layout.x,
+            minY: grp.layout.y,
+            maxX: grp.layout.x + grp.layout.w,
+            maxY: grp.layout.y + grp.layout.h,
+          },
+          strokeBounds,
+          56,
+        ),
       );
-      const proximity = 56;
-      const nearby = existingGroups.find((grp) => {
-        const gBox = {
-          minX: grp.layout.x,
-          minY: grp.layout.y,
-          maxX: grp.layout.x + grp.layout.w,
-          maxY: grp.layout.y + grp.layout.h,
-        };
-        return boundsIntersect(gBox, strokeBounds, proximity);
-      });
 
       let targetGroupId = "";
       let targetRevision = 1;
@@ -888,12 +869,11 @@ export function BoardPage({
           };
         }
 
-        const inkCount = existingGroups.length + 1;
         targetGroupId = `w-ink-${Date.now().toString(36)}`;
         targetRevision = 1;
         const created = packInkGroupFromBoardStrokes(
           targetGroupId,
-          `手绘笔记 ${inkCount}`,
+          t("board.inkNoteTitle", { count: existingGroups.length + 1 }),
           [boardStroke],
           1,
           nextZ,
@@ -902,19 +882,16 @@ export function BoardPage({
         return { ...prev, widgets: [...prev.widgets, created] };
       });
 
-      if (targetGroupId) {
-        scheduleInkPenIdleObserve(targetGroupId, targetRevision);
-      }
+      if (targetGroupId) scheduleInkPenIdleObserve(targetGroupId, targetRevision);
     },
-    [mutateBoard, pushInkHistorySnapshot, scheduleInkPenIdleObserve],
+    [mutateBoard, pushInkHistorySnapshot, scheduleInkPenIdleObserve, t],
   );
 
   const handleBackgroundErasePath = useCallback(
     (eraserPath: [number, number][]) => {
       const current = boardRef.current;
       if (!current) return;
-      const groups = current.widgets.filter((w): w is InkGroupWidgetType => w.type === "ink-group");
-      if (groups.length === 0) return;
+      if (!current.widgets.some(isInkGroupWidget)) return;
 
       let touched = false;
       const nextWidgets: Widget[] = [];
@@ -959,7 +936,7 @@ export function BoardPage({
       if (!current || groupIds.length < 2) return;
       const idSet = new Set(groupIds);
       const targets = current.widgets.filter(
-        (w): w is InkGroupWidgetType => w.type === "ink-group" && idSet.has(w.id),
+        (w): w is InkGroupWidgetType => isInkGroupWidget(w) && idSet.has(w.id),
       );
       if (targets.length < 2) return;
 
@@ -983,10 +960,10 @@ export function BoardPage({
         ...prev,
         widgets: [...prev.widgets.filter((w) => !idSet.has(w.id)), merged],
       }));
-      setSelectedInkGroupId(merged.id);
-      toast.success("已合并手绘组件");
+      setSelectedCanvasWidgetId(merged.id);
+      toast.success(t("board.mergedInk"));
     },
-    [mutateBoard, pushInkHistorySnapshot],
+    [mutateBoard, pushInkHistorySnapshot, t],
   );
 
   const handleLassoSplit = useCallback(
@@ -1006,11 +983,8 @@ export function BoardPage({
         const hitSet = new Set(matchedByGroup[w.id]);
         const kept: SketchStroke[] = [];
         for (const st of w.data.strokes) {
-          if (hitSet.has(st.id)) {
-            splitGlobal.push(shiftStroke(st, w.layout.x, w.layout.y));
-          } else {
-            kept.push(shiftStroke(st, w.layout.x, w.layout.y));
-          }
+          if (hitSet.has(st.id)) splitGlobal.push(shiftStroke(st, w.layout.x, w.layout.y));
+          else kept.push(shiftStroke(st, w.layout.x, w.layout.y));
         }
         if (kept.length > 0) {
           nextWidgets.push(
@@ -1030,24 +1004,24 @@ export function BoardPage({
       const newId = `w-ink-${Date.now().toString(36)}`;
       const created = packInkGroupFromBoardStrokes(
         newId,
-        "拆分的手绘笔记",
+        t("board.splitInkTitle"),
         splitGlobal,
         1,
         findNextZ(nextWidgets),
         new Date().toISOString(),
       );
       mutateBoard((prev) => ({ ...prev, widgets: [...nextWidgets, created] }));
-      setSelectedInkGroupId(newId);
-      toast.success("已拆分为独立手绘组件");
+      setSelectedCanvasWidgetId(newId);
+      toast.success(t("board.splitInk"));
     },
-    [mutateBoard, pushInkHistorySnapshot],
+    [mutateBoard, pushInkHistorySnapshot, t],
   );
 
   const handleUndoInk = useCallback(() => {
     const current = boardRef.current;
     if (!current || inkUndoStackRef.current.length === 0) return;
     const prevGroups = inkUndoStackRef.current.pop()!;
-    const currGroups = current.widgets.filter((w): w is InkGroupWidgetType => w.type === "ink-group");
+    const currGroups = current.widgets.filter(isInkGroupWidget);
     inkRedoStackRef.current.push(JSON.parse(JSON.stringify(currGroups)) as InkGroupWidgetType[]);
     setInkUndoCount(inkUndoStackRef.current.length);
     setInkRedoCount(inkRedoStackRef.current.length);
@@ -1061,7 +1035,7 @@ export function BoardPage({
     const current = boardRef.current;
     if (!current || inkRedoStackRef.current.length === 0) return;
     const nextGroups = inkRedoStackRef.current.pop()!;
-    const currGroups = current.widgets.filter((w): w is InkGroupWidgetType => w.type === "ink-group");
+    const currGroups = current.widgets.filter(isInkGroupWidget);
     inkUndoStackRef.current.push(JSON.parse(JSON.stringify(currGroups)) as InkGroupWidgetType[]);
     setInkUndoCount(inkUndoStackRef.current.length);
     setInkRedoCount(inkRedoStackRef.current.length);
@@ -1079,7 +1053,7 @@ export function BoardPage({
       ...prev,
       widgets: prev.widgets.filter((w) => w.type !== "ink-group"),
     }));
-    setSelectedInkGroupId(null);
+    setSelectedCanvasWidgetId(null);
   }, [mutateBoard, pushInkHistorySnapshot]);
 
   const handleInkLayoutCommit = useCallback(
@@ -1121,7 +1095,7 @@ export function BoardPage({
     (widgetId: string) => {
       const current = boardRef.current;
       const target = current?.widgets.find(
-        (w): w is InkGroupWidgetType => w.id === widgetId && w.type === "ink-group",
+        (w): w is InkGroupWidgetType => w.id === widgetId && isInkGroupWidget(w),
       );
       if (!target || target.data.strokes.length < 2) return;
       pushInkHistorySnapshot(current!);
@@ -1145,7 +1119,7 @@ export function BoardPage({
       const newId = `w-ink-${Date.now().toString(36)}`;
       const createdSecond = packInkGroupFromBoardStrokes(
         newId,
-        `${target.title}（拆）`,
+        t("board.splitInkSuffix", { title: target.title }),
         secondGlobal,
         1,
         nextZ + 1,
@@ -1159,60 +1133,18 @@ export function BoardPage({
         ],
       }));
     },
-    [mutateBoard, pushInkHistorySnapshot],
-  );
-
-  const handleSketchChange = useCallback(
-    (widgetId: string, nextData: SketchWidgetData) => {
-      mutateBoard((prev) => ({
-        ...prev,
-        widgets: prev.widgets.map((w): Widget =>
-          w.id === widgetId && isSketchWidget(w)
-            ? { ...w, updatedAt: new Date().toISOString(), data: nextData }
-            : w,
-        ),
-      }));
-    },
-    [mutateBoard],
-  );
-
-  const handleLegacyPenIdle = useCallback(
-    async (widgetId: string, revision: number, pngBase64: string) => {
-      if (!boardId || isStreamingRef.current) return;
-      try {
-        await flushPendingBoardSave();
-        if (onSendPenIdleIntent) {
-          await onSendPenIdleIntent({
-            sketchWidgetId: widgetId,
-            sketchRevision: revision,
-            imageBase64: pngBase64,
-            imageMimeType: "image/png",
-          });
-        } else {
-          await api.sendBoardIntent(boardId, {
-            intent: "pen_idle_observe",
-            sketchWidgetId: widgetId,
-            sketchRevision: revision,
-            imageBase64: pngBase64,
-            imageMimeType: "image/png",
-          });
-        }
-      } catch {
-        // silent
-      }
-    },
-    [boardId, flushPendingBoardSave, onSendPenIdleIntent],
+    [mutateBoard, pushInkHistorySnapshot, t],
   );
 
   const handleAddMobileInk = useCallback(() => {
     const newId = `w-ink-${Date.now().toString(36)}`;
     const now = new Date().toISOString();
     mutateBoard((prev) => {
-      const inkCount = prev.widgets.filter((w) => w.type === "ink-group").length + 1;
+      const inkCount = prev.widgets.filter(isInkGroupWidget).length + 1;
       const created: InkGroupWidgetType = {
         id: newId,
         type: "ink-group",
-        title: `手绘笔记 ${inkCount}`,
+        title: t("board.inkNoteTitle", { count: inkCount }),
         layout: { x: 448, y: 24, w: 480, h: 360, z: findNextZ(prev.widgets) },
         createdAt: now,
         updatedAt: now,
@@ -1222,7 +1154,7 @@ export function BoardPage({
       return { ...prev, widgets: [...prev.widgets, created] };
     });
     setActiveMobileWidgetId(newId);
-  }, [mutateBoard]);
+  }, [mutateBoard, t]);
 
   const handleAddManualCard = useCallback(
     (params: { title: string; markdown: string; variant: CardVariant }) => {
@@ -1231,7 +1163,7 @@ export function BoardPage({
       mutateBoard((prev) => {
         const w = params.variant === "annotation" ? 360 : 464;
         const h = params.variant === "annotation" ? 240 : 380;
-        const count = prev.widgets.filter((item) => !item.collapsed).length;
+        const count = prev.widgets.length;
         const card: CardWidgetType = {
           id: newId,
           type: "card",
@@ -1253,28 +1185,24 @@ export function BoardPage({
         };
         return { ...prev, widgets: [...prev.widgets, card] };
       });
-      if (isDesktop) {
-        requestFocus(newId);
-      } else {
-        setActiveMobileWidgetId(newId);
-      }
-      toast.success("已添加白板卡片");
+      if (isDesktop) requestFocus(newId);
+      else setActiveMobileWidgetId(newId);
+      toast.success(t("board.addedCard"));
     },
-    [mutateBoard, isDesktop, requestFocus],
+    [mutateBoard, isDesktop, requestFocus, t],
   );
 
   const handlePinFile = useCallback(
     async (relPath: string) => {
       if (!boardId) return;
-      const fileData = await api.readBoardFile(boardId, relPath);
       const newId = `w-file-${Date.now().toString(36)}`;
       const now = new Date().toISOString();
       mutateBoard((prev) => {
-        const count = prev.widgets.filter((item) => !item.collapsed).length;
+        const count = prev.widgets.length;
         const widget: FilePreviewWidgetType = {
           id: newId,
           type: "file-preview",
-          title: fileData.relPath,
+          title: relPath,
           layout: {
             x: 448 + (count % 2) * 40,
             y: 24 + (count % 4) * 32,
@@ -1285,62 +1213,25 @@ export function BoardPage({
           createdAt: now,
           updatedAt: now,
           createdBy: "user",
-          data: {
-            relPath: fileData.relPath,
-            absPath: fileData.absPath,
-            language: fileData.language,
-            content: fileData.content,
-            totalLines: fileData.totalLines,
-            startLine: fileData.startLine,
-            endLine: fileData.endLine,
-            truncated: fileData.truncated,
-            updatedAt: now,
-          },
+          data: { relPath },
         };
         return { ...prev, widgets: [...prev.widgets, widget] };
       });
-      if (isDesktop) {
-        requestFocus(newId);
-      } else {
-        setActiveMobileWidgetId(newId);
-      }
-      toast.success(`已贴出文件：${fileData.relPath}`);
+      if (isDesktop) requestFocus(newId);
+      else setActiveMobileWidgetId(newId);
+      toast.success(t("board.pinnedFile", { path: relPath }));
     },
-    [boardId, mutateBoard, isDesktop, requestFocus],
+    [boardId, mutateBoard, isDesktop, requestFocus, t],
   );
 
-  const handleRefreshFileWidget = useCallback(
-    async (widget: FilePreviewWidgetType) => {
+  const handlePromoteWidget = useCallback(
+    async (sourceType: string, payload: PromoteWidgetRequest) => {
       if (!boardId) return;
-      const fresh = await api.readBoardFile(
-        boardId,
-        widget.data.relPath,
-        widget.data.startLine,
-        widget.data.endLine,
-      );
-      mutateBoard((prev) => ({
-        ...prev,
-        widgets: prev.widgets.map((w): Widget =>
-          w.id === widget.id && isFilePreviewWidget(w)
-            ? {
-                ...w,
-                updatedAt: new Date().toISOString(),
-                data: {
-                  ...w.data,
-                  content: fresh.content,
-                  totalLines: fresh.totalLines,
-                  startLine: fresh.startLine,
-                  endLine: fresh.endLine,
-                  truncated: fresh.truncated,
-                  updatedAt: new Date().toISOString(),
-                },
-              }
-            : w,
-        ),
-      }));
-      toast.success("文件内容已刷新");
+      const res = await api.promoteBoardWidget(boardId, sourceType, payload);
+      await loadManifests();
+      toast.success(t("promote.success", { name: res.widget.name }));
     },
-    [boardId, mutateBoard],
+    [boardId, loadManifests, t],
   );
 
   const handleSendMessage = useCallback(
@@ -1348,13 +1239,9 @@ export function BoardPage({
       if (!boardId) return;
       cancelPenIdleTimer();
       await flushPendingBoardSave();
-      if (onSendChatIntent) {
-        await onSendChatIntent({ text });
-      } else {
-        await api.sendBoardIntent(boardId, { intent: "chat", text });
-      }
+      await api.sendBoardIntent(boardId, { intent: "chat", text });
     },
-    [boardId, cancelPenIdleTimer, flushPendingBoardSave, onSendChatIntent],
+    [boardId, cancelPenIdleTimer, flushPendingBoardSave],
   );
 
   const handleSendVoice = useCallback(
@@ -1362,17 +1249,13 @@ export function BoardPage({
       if (!boardId) return;
       cancelPenIdleTimer();
       await flushPendingBoardSave();
-      if (onSendChatIntent) {
-        await onSendChatIntent({ audioBase64, audioMimeType: mimeType });
-      } else {
-        await api.sendBoardIntent(boardId, {
-          intent: "chat",
-          audioBase64,
-          audioMimeType: mimeType,
-        });
-      }
+      await api.sendBoardIntent(boardId, {
+        intent: "chat",
+        audioBase64,
+        audioMimeType: mimeType,
+      });
     },
-    [boardId, cancelPenIdleTimer, flushPendingBoardSave, onSendChatIntent],
+    [boardId, cancelPenIdleTimer, flushPendingBoardSave],
   );
 
   const handleCancelTurn = useCallback(async () => {
@@ -1381,17 +1264,9 @@ export function BoardPage({
       await api.cancelBoardTurn(boardId);
       setIsStreaming(false);
     } catch {
-      // ignore
+      // Ignore cancel errors
     }
   }, [boardId]);
-
-  const handleTelemetry = useCallback(
-    (widgetId: string, state: Record<string, unknown>) => {
-      if (!boardId) return;
-      void api.postBoardTelemetry(boardId, { widgetId, state }).catch(() => {});
-    },
-    [boardId],
-  );
 
   const handleResolvePermission = useCallback(
     async (requestId: string, decision: "allow_once" | "reject") => {
@@ -1405,21 +1280,41 @@ export function BoardPage({
     if (aiChatWidget) requestFocus(aiChatWidget.id, 1);
   }, [aiChatWidget, requestFocus]);
 
-  const startDrawingFromWidget = useCallback(() => {
-    if (isDesktop) {
-      setActiveTool("pen");
-      toast.info("画笔已就绪，直接在白板空白处书写推导");
-    } else {
-      handleAddMobileInk();
-    }
-  }, [isDesktop, handleAddMobileInk]);
+  const buildWidgetHost = useCallback(
+    (widget: Widget): WidgetHost => ({
+      boardId,
+      widgetId: widget.id,
+      theme,
+      locale,
+      isFullscreen: fullscreenWidgetId === widget.id,
+      fileSyncVersion,
+      updateData: (patch) => handleUpdateWidgetData(widget.id, patch),
+      readFile: (relPath, startLine, endLine) =>
+        api.readBoardFile(boardId, relPath, startLine, endLine),
+      notify: (message, status = "default") => {
+        if (status === "success") toast.success(message);
+        else if (status === "warning") toast.warning(message);
+        else if (status === "danger") toast.danger(message);
+        else toast.info(message);
+      },
+    }),
+    [boardId, theme, locale, fullscreenWidgetId, fileSyncVersion, handleUpdateWidgetData],
+  );
 
   const buildWidgetOverflow = (widget: Widget): OverflowMenuItem[] => {
-    const items: OverflowMenuItem[] = [...(getWidgetOverflowItems?.(widget) ?? [])];
+    const items: OverflowMenuItem[] = [];
+    const manifest = manifestMap.get(widget.type);
+    if (manifest?.scope === "board") {
+      items.push({
+        id: "promote-widget",
+        label: t("widget.saveToLibrary"),
+        onAction: () => setPromotingManifest(manifest),
+      });
+    }
     if (isInkGroupWidget(widget)) {
       items.push({
         id: "export-png",
-        label: "导出图片",
+        label: t("common.exportImage"),
         onAction: () => {
           const png = renderInkGroupToPngDataUrl(
             widget.data.strokes,
@@ -1435,159 +1330,158 @@ export function BoardPage({
         },
       });
     }
-    if (isSketchWidget(widget)) {
-      items.push({
-        id: "export-sketch",
-        label: "导出图片",
-        onAction: () => {
-          const png = renderSketchToPngDataUrl(widget.data.strokes, {
-            width: 960,
-            height: 640,
-            background: "paper",
-            theme: "light",
-          });
-          if (!png) return;
-          const a = document.createElement("a");
-          a.href = png;
-          a.download = `${widget.id}.png`;
-          a.click();
-        },
-      });
-    }
     return items;
   };
 
-  const renderWidgetBody = (widget: Widget, isInteractingBoard: boolean) => {
-    if (renderCustomWidget) {
-      const custom = renderCustomWidget(widget, {
-        isInteractingBoard,
-        onStartDrawing: startDrawingFromWidget,
-      });
-      if (custom !== null && custom !== undefined) return custom;
+  const renderWidgetHeaderExtra = (widget: Widget) => {
+    const manifest = manifestMap.get(widget.type);
+    if (manifest?.scope !== "board") return null;
+    return (
+      <div className="flex items-center gap-1.5">
+        <Chip size="sm" variant="soft" color="warning">
+          <Chip.Label className="text-xs">{t("common.temporary")}</Chip.Label>
+        </Chip>
+        <Tooltip delay={400}>
+          <Button
+            isIconOnly
+            size="sm"
+            variant="ghost"
+            aria-label={t("widget.saveToLibrary")}
+            data-testid={`promote-${widget.type}`}
+            onPress={() => setPromotingManifest(manifest)}
+          >
+            <BookmarkPlus className="size-4 text-accent" aria-hidden="true" />
+          </Button>
+          <Tooltip.Content>
+            <p>{t("widget.saveToLibrary")}</p>
+          </Tooltip.Content>
+        </Tooltip>
+      </div>
+    );
+  };
+
+  const renderWidgetBody = (widget: Widget) => {
+    if (widget.type === "ai-chat") {
+      return (
+        <AiChatWidget
+          widget={widget as AiChatWidgetType}
+          isStreaming={isStreaming}
+          permissionMode={board?.permissionMode ?? settings.defaultPermissionMode}
+          onChangePermissionMode={handleChangePermissionMode}
+          onSendMessage={handleSendMessage}
+          onSendVoice={handleSendVoice}
+          onCancelTurn={handleCancelTurn}
+        />
+      );
     }
 
-    switch (widget.type) {
-      case "ai-chat":
-        return (
-          <AiChatWidget
-            widget={widget as AiChatWidgetType}
-            slug={slug}
-            assetBaseUrl={assetBaseUrl}
-            isStreaming={isStreaming}
-            permissionMode={board?.permissionMode ?? settings.defaultPermissionMode}
-            onChangePermissionMode={handleChangePermissionMode}
-            onSendMessage={handleSendMessage}
-            onSendVoice={handleSendVoice}
-            onCancelTurn={handleCancelTurn}
-          />
-        );
-      case "card":
-      case "knowledge-card":
-        return (
-          <CardWidget
-            widget={widget as CardWidgetType}
-            slug={slug}
-            assetBaseUrl={assetBaseUrl}
-          />
-        );
-      case "interactive-web":
-        return isInteractiveWebWidget(widget) ? (
-          <InteractiveWebWidget
-            widget={widget}
-            isInteractingBoard={isInteractingBoard}
-            onTelemetry={handleTelemetry}
-            onRequestExitFullscreen={() => setFullscreenWidgetId(null)}
-          />
-        ) : null;
-      case "file-preview":
-        return (
-          <FilePreviewWidget
-            widget={widget as FilePreviewWidgetType}
-            onRefresh={() => handleRefreshFileWidget(widget as FilePreviewWidgetType)}
-          />
-        );
-      case "sketch":
-        return (
-          <SketchWidget
-            widgetId={widget.id}
-            data={(widget as SketchWidgetType).data}
-            observeEnabled={settings.autoObserveOnPenIdle}
-            onChange={(nextData) => handleSketchChange(widget.id, nextData)}
-            onPenIdle={handleLegacyPenIdle}
-          />
-        );
-      case "ink-group":
-        return (
-          <InkGroupMobileView
-            widget={widget as InkGroupWidgetType}
-            onUpdateData={(nextData) => handleUpdateInkData(widget.id, nextData)}
-          />
-        );
-      default:
-        return (
-          <div className="p-4 text-sm text-muted">
-            未注册的组件类型：{widget.type}
-          </div>
-        );
+    if (widget.type === "ink-group") {
+      return (
+        <InkGroupMobileView
+          widget={widget as InkGroupWidgetType}
+          onUpdateData={(nextData) => handleUpdateInkData(widget.id, nextData)}
+        />
+      );
     }
+
+    return (
+      <WidgetPluginRenderer
+        widget={widget}
+        manifest={manifestMap.get(widget.type)}
+        host={buildWidgetHost(widget)}
+      />
+    );
   };
 
   const permissionMode = board?.permissionMode ?? settings.defaultPermissionMode;
   const observeState = aiChatWidget?.data.observeState ?? "idle";
   const observeLabel =
     settings.autoObserveOnPenIdle && observeState !== "idle"
-      ? getObserveStateLabel(observeState)
+      ? getObserveStateLabel(observeState, locale)
       : "";
+
+  const resolveWidgetTitle = (w: Widget) =>
+    w.type === "ai-chat" && (!w.title || w.title === "AI 对话" || w.title === "AI Chat")
+      ? t("widget.aiChat")
+      : w.title || getWidgetTypeLabel(w.type, locale, manifestMap);
 
   const boardOverflowItems: AppShellOverflowItem[] = [
     {
       id: "add-card",
-      label: "新建卡片 / 便签",
+      label: t("board.menuAddCard"),
       onAction: () => setNewCardOpen(true),
     },
     {
       id: "open-file",
-      label: "贴出代码 / 文件预览",
+      label: t("board.menuOpenFile"),
       onAction: () => setFilePickerOpen(true),
     },
     {
+      id: "widget-library",
+      label:
+        boardLocalManifests.length > 0
+          ? t("board.menuLibraryWithTemp", { count: boardLocalManifests.length })
+          : t("board.menuLibrary"),
+      onAction: () => setLibraryOpen(true),
+    },
+    {
       id: "toggle-permission",
-      label: permissionMode === "auto" ? "切换为逐项审批权限" : "切换为自动放行权限",
+      label: permissionMode === "auto" ? t("board.menuSwitchToAsk") : t("board.menuSwitchToAuto"),
       onAction: () => handleChangePermissionMode(permissionMode === "auto" ? "ask" : "auto"),
     },
-    ...extraOverflowItems,
   ];
 
   const headerActions = board ? (
-    <Dropdown>
-      <Button isIconOnly variant="ghost" size="sm" aria-label="白板操作菜单">
-        <MoreHorizontal className="size-4" aria-hidden="true" />
-      </Button>
-      <Dropdown.Popover placement="bottom end" className="min-w-48">
-        <Dropdown.Menu
-          onAction={(key) => {
-            const id = String(key);
-            boardOverflowItems.find((item) => item.id === id)?.onAction();
-          }}
+    <div className="flex items-center gap-1">
+      <Tooltip delay={400}>
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label={t("home.openLibrary")}
+          data-testid="board-library-btn"
+          onPress={() => setLibraryOpen(true)}
         >
-          {boardOverflowItems.map((item) => (
-            <Dropdown.Item key={item.id} id={item.id} textValue={item.label}>
-              <Label>{item.label}</Label>
-            </Dropdown.Item>
-          ))}
-        </Dropdown.Menu>
-      </Dropdown.Popover>
-    </Dropdown>
+          <Blocks className="size-4" aria-hidden="true" />
+          <span className="hidden md:inline">{t("home.library")}</span>
+          {boardLocalManifests.length > 0 ? (
+            <Chip size="sm" variant="soft" color="warning">
+              <Chip.Label className="font-mono text-xs tabular-nums">
+                {boardLocalManifests.length}
+              </Chip.Label>
+            </Chip>
+          ) : null}
+        </Button>
+        <Tooltip.Content>
+          <p>{t("board.libraryTooltip")}</p>
+        </Tooltip.Content>
+      </Tooltip>
+
+      <Dropdown>
+        <Button isIconOnly variant="ghost" size="sm" aria-label={t("board.menuLabel")}>
+          <MoreHorizontal className="size-4" aria-hidden="true" />
+        </Button>
+        <Dropdown.Popover placement="bottom end" className="min-w-48">
+          <Dropdown.Menu
+            onAction={(key) => {
+              boardOverflowItems.find((item) => item.id === String(key))?.onAction();
+            }}
+          >
+            {boardOverflowItems.map((item) => (
+              <Dropdown.Item key={item.id} id={item.id} textValue={item.label}>
+                <Label>{item.label}</Label>
+              </Dropdown.Item>
+            ))}
+          </Dropdown.Menu>
+        </Dropdown.Popover>
+      </Dropdown>
+    </div>
   ) : null;
 
   const activeMobileWidget =
-    visibleWidgets.find((w) => w.id === activeMobileWidgetId) ??
-    aiChatWidget ??
-    visibleWidgets[0] ??
-    null;
+    widgets.find((w) => w.id === activeMobileWidgetId) ?? aiChatWidget ?? widgets[0] ?? null;
 
   const activeMobileIndex = activeMobileWidget
-    ? Math.max(0, visibleWidgets.findIndex((w) => w.id === activeMobileWidget.id))
+    ? Math.max(0, widgets.findIndex((w) => w.id === activeMobileWidget.id))
     : 0;
   const hasOtherUnreadMobileWidget =
     activeMobileWidget !== null &&
@@ -1598,19 +1492,22 @@ export function BoardPage({
       <Button
         variant="tertiary"
         size="sm"
-        aria-label="切换白板组件"
+        aria-label={t("board.mobileSwitcherLabel")}
         data-mobile-widget-switcher="true"
         className="max-w-full min-w-0 justify-start px-2.5 gap-1.5"
       >
         {renderWidgetTypeIcon(activeMobileWidget.type, "size-4 shrink-0 text-muted")}
         <span className="truncate font-medium text-foreground">
-          {activeMobileWidget.title || getWidgetTypeLabel(activeMobileWidget.type)}
+          {resolveWidgetTitle(activeMobileWidget)}
         </span>
         <span className="font-mono text-xs text-muted tabular-nums shrink-0">
-          {activeMobileIndex + 1}/{visibleWidgets.length}
+          {activeMobileIndex + 1}/{widgets.length}
         </span>
         {hasOtherUnreadMobileWidget ? (
-          <span className="h-2 w-2 rounded-full bg-accent shrink-0" aria-label="有新组件" />
+          <span
+            className="h-2 w-2 rounded-full bg-accent shrink-0"
+            aria-label={t("board.mobileHasNew")}
+          />
         ) : null}
         <ChevronDown
           className={`size-3.5 text-muted shrink-0 studio-motion ${
@@ -1621,22 +1518,20 @@ export function BoardPage({
       </Button>
 
       <Popover.Content placement="bottom start" className="w-[min(calc(100vw-24px),22rem)] p-0">
-        <Popover.Dialog aria-label="白板组件列表" className="p-2 flex flex-col gap-2">
+        <Popover.Dialog aria-label={t("board.mobileWidgetList")} className="p-2 flex flex-col gap-2">
           <div className="px-2 pt-1 flex items-center justify-between gap-2">
             <Popover.Heading className="text-xs font-medium text-muted m-0">
-              白板组件
+              {t("board.mobileWidgetHeading")}
             </Popover.Heading>
-            {mobilePopoverHeaderSummary ?? (
-              <Chip size="sm" variant="soft" color="default">
-                <Chip.Label className="font-mono text-xs tabular-nums">
-                  {visibleWidgets.length} 项
-                </Chip.Label>
-              </Chip>
-            )}
+            <Chip size="sm" variant="soft" color="default">
+              <Chip.Label className="font-mono text-xs tabular-nums">
+                {t("board.mobileWidgetCount", { count: widgets.length })}
+              </Chip.Label>
+            </Chip>
           </div>
 
           <ListBox
-            aria-label="选择白板组件"
+            aria-label={t("board.mobileSwitcherLabel")}
             selectionMode="single"
             disallowEmptySelection
             selectedKeys={new Set([activeMobileWidget.id])}
@@ -1656,10 +1551,10 @@ export function BoardPage({
             }}
             className="max-h-72 overflow-y-auto flex flex-col gap-1"
           >
-            {visibleWidgets.map((w) => {
+            {widgets.map((w) => {
               const isSelected = w.id === activeMobileWidget.id;
               const isNew = mobileNewWidgetIds.has(w.id);
-              const title = w.title || getWidgetTypeLabel(w.type);
+              const title = resolveWidgetTitle(w);
               return (
                 <ListBox.Item
                   key={w.id}
@@ -1676,12 +1571,12 @@ export function BoardPage({
                         {title}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {isNew ? (
-                        <span className="h-2 w-2 rounded-full bg-accent" aria-label="新组件" />
-                      ) : null}
-                      {renderMobileWidgetBadge?.(w)}
-                    </div>
+                    {isNew ? (
+                      <span
+                        className="h-2 w-2 rounded-full bg-accent shrink-0"
+                        aria-label={t("board.mobileNew")}
+                      />
+                    ) : null}
                   </div>
                   <ListBox.ItemIndicator />
                 </ListBox.Item>
@@ -1702,7 +1597,7 @@ export function BoardPage({
               className="justify-center px-2"
             >
               <StickyNote className="size-4" aria-hidden="true" />
-              <span className="text-xs">卡片</span>
+              <span className="text-xs">{t("board.mobileAddCard")}</span>
             </Button>
             <Button
               variant="ghost"
@@ -1714,7 +1609,7 @@ export function BoardPage({
               className="justify-center px-2"
             >
               <FileCode2 className="size-4" aria-hidden="true" />
-              <span className="text-xs">文件</span>
+              <span className="text-xs">{t("board.mobileAddFile")}</span>
             </Button>
             <Button
               variant="ghost"
@@ -1726,7 +1621,7 @@ export function BoardPage({
               className="justify-center px-2"
             >
               <PenLine className="size-4" aria-hidden="true" />
-              <span className="text-xs">手绘</span>
+              <span className="text-xs">{t("board.mobileAddInk")}</span>
             </Button>
           </div>
         </Popover.Dialog>
@@ -1734,45 +1629,35 @@ export function BoardPage({
     </Popover>
   ) : null;
 
-  const pluginCtx: BoardPagePluginContext | null = board
-    ? {
-        board,
-        isStreaming,
-        setBoard,
-        refreshBoard: loadBoard,
-        mutateBoard,
-        flushPendingBoardSave,
-        requestFocus,
-        startDrawingFromWidget,
-      }
-    : null;
-
-  const resolvedTitle = titleOverride || board?.title || "白板工作区";
+  const resolvedTitle = titleOverride || board?.title || t("board.defaultTitle");
+  const resolvedBackLabel = backLabel ?? t("board.backToSessions");
 
   return (
     <AppShell
       title={resolvedTitle}
       backTo={backTo}
-      backLabel={backLabel}
+      backLabel={resolvedBackLabel}
       headerMeta={
         board ? (
           <>
-            {headerMeta ?? (
-              <Chip
-                size="sm"
-                variant="soft"
-                color={permissionMode === "auto" ? "success" : "warning"}
-              >
-                <Chip.Label className="flex items-center gap-1 text-xs font-normal">
-                  {permissionMode === "auto" ? (
-                    <ShieldCheck className="size-3.5" aria-hidden="true" />
-                  ) : (
-                    <Shield className="size-3.5" aria-hidden="true" />
-                  )}
-                  <span>{permissionMode === "auto" ? "自动权限" : "逐项审批"}</span>
-                </Chip.Label>
-              </Chip>
-            )}
+            <Chip
+              size="sm"
+              variant="soft"
+              color={permissionMode === "auto" ? "success" : "warning"}
+            >
+              <Chip.Label className="flex items-center gap-1 text-xs font-normal">
+                {permissionMode === "auto" ? (
+                  <ShieldCheck className="size-3.5" aria-hidden="true" />
+                ) : (
+                  <Shield className="size-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  {permissionMode === "auto"
+                    ? t("board.permissionAutoChip")
+                    : t("board.permissionAskChip")}
+                </span>
+              </Chip.Label>
+            </Chip>
             {observeLabel ? (
               <Chip
                 size="sm"
@@ -1796,7 +1681,7 @@ export function BoardPage({
       fullBleed={!loading && !error}
     >
       {loading ? (
-        <div className="flex flex-col gap-6" aria-busy="true" aria-label="正在加载白板">
+        <div className="flex flex-col gap-6" aria-busy="true" aria-label={t("board.loading")}>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <Skeleton className="h-96 w-full rounded-3xl" />
             <Skeleton className="h-96 w-full rounded-3xl" />
@@ -1806,12 +1691,12 @@ export function BoardPage({
         <Alert status="danger">
           <Alert.Indicator />
           <Alert.Content className="flex flex-col gap-4">
-            <Alert.Title>无法加载白板</Alert.Title>
+            <Alert.Title>{t("board.loadErrorTitle")}</Alert.Title>
             <Alert.Description>{error}</Alert.Description>
             <div>
               <Button variant="primary" onPress={() => void loadBoard()}>
                 <RefreshCw className="size-4" aria-hidden="true" />
-                <span>重新加载</span>
+                <span>{t("common.reload")}</span>
               </Button>
             </div>
           </Alert.Content>
@@ -1822,7 +1707,7 @@ export function BoardPage({
             <InfiniteBoard
               boardKey={board.boardId}
               viewport={board.viewport}
-              widgets={visibleWidgets}
+              widgets={widgets}
               focusRequest={focusRequest}
               penOnly={settings.penOnly}
               activeTool={activeTool}
@@ -1830,7 +1715,6 @@ export function BoardPage({
               sizeTier={sizeTier}
               canUndoInk={inkUndoCount > 0}
               canRedoInk={inkRedoCount > 0}
-              collapsedCount={board.widgets.filter((w) => w.collapsed).length}
               onToolChange={setActiveTool}
               onColorChange={setColorToken}
               onCycleSize={() =>
@@ -1844,26 +1728,26 @@ export function BoardPage({
               onFocusHandled={handleFocusHandled}
               onViewportCommit={handleViewportCommit}
               onFocusChat={aiChatWidget ? handleFocusChat : undefined}
-              onClearSelection={() => setSelectedInkGroupId(null)}
+              onClearSelection={() => setSelectedCanvasWidgetId(null)}
               onBackgroundStrokeComplete={handleBackgroundStrokeComplete}
               onBackgroundErasePath={handleBackgroundErasePath}
               onLassoMerge={handleLassoMerge}
               onLassoSplit={handleLassoSplit}
             >
-              {({ zoom, isBoardPanning }) => (
+              {({ zoom }) => (
                 <>
-                  {visibleWidgets.map((widget) => {
+                  {widgets.map((widget) => {
                     if (widget.type === "ink-group") {
                       return (
                         <InkGroupFrame
                           key={widget.id}
                           widget={widget as InkGroupWidgetType}
                           zoom={zoom}
-                          isSelected={selectedInkGroupId === widget.id}
+                          isSelected={selectedCanvasWidgetId === widget.id}
                           isFullscreen={fullscreenWidgetId === widget.id}
                           isHighlighted={highlightWidgetId === widget.id}
                           isInteractiveSelect={activeTool === "select"}
-                          onSelect={() => setSelectedInkGroupId(widget.id)}
+                          onSelect={() => setSelectedCanvasWidgetId(widget.id)}
                           onToggleFullscreen={() =>
                             setFullscreenWidgetId((curr) =>
                               curr === widget.id ? null : widget.id,
@@ -1877,6 +1761,33 @@ export function BoardPage({
                           onSplit={() => handleSplitInkGroup(widget.id)}
                           onRemove={() => handleRemoveWidget(widget.id)}
                         />
+                      );
+                    }
+
+                    const manifest = manifestMap.get(widget.type);
+                    if (manifest?.chrome === "frameless") {
+                      return (
+                        <FramelessWidgetFrame
+                          key={widget.id}
+                          widget={widget}
+                          zoom={zoom}
+                          isSelected={selectedCanvasWidgetId === widget.id}
+                          isFullscreen={fullscreenWidgetId === widget.id}
+                          isHighlighted={highlightWidgetId === widget.id}
+                          isInteractiveSelect={activeTool === "select"}
+                          overflowItems={buildWidgetOverflow(widget)}
+                          onSelect={() => setSelectedCanvasWidgetId(widget.id)}
+                          onToggleFullscreen={() =>
+                            setFullscreenWidgetId((curr) =>
+                              curr === widget.id ? null : widget.id,
+                            )
+                          }
+                          onBringToFront={() => handleBringToFront(widget.id)}
+                          onLayoutCommit={(nextLayout) => handleLayoutChange(widget.id, nextLayout)}
+                          onRemove={() => handleRemoveWidget(widget.id)}
+                        >
+                          {renderWidgetBody(widget)}
+                        </FramelessWidgetFrame>
                       );
                     }
 
@@ -1895,16 +1806,15 @@ export function BoardPage({
                         }
                         onBringToFront={() => handleBringToFront(widget.id)}
                         onLayoutChange={(nextLayout) => handleLayoutChange(widget.id, nextLayout)}
-                        onInteractChange={setIsWidgetDragging}
                         onRemove={
                           widget.type === "ai-chat"
                             ? undefined
                             : () => handleRemoveWidget(widget.id)
                         }
                         overflowItems={buildWidgetOverflow(widget)}
-                        headerExtra={renderWidgetHeaderExtra?.(widget)}
+                        headerExtra={renderWidgetHeaderExtra(widget)}
                       >
-                        {renderWidgetBody(widget, isBoardPanning || isWidgetDragging)}
+                        {renderWidgetBody(widget)}
                       </WidgetFrame>
                     );
                   })}
@@ -1928,7 +1838,6 @@ export function BoardPage({
                   }
                   onBringToFront={() => {}}
                   onLayoutChange={() => {}}
-                  onInteractChange={() => {}}
                   onRemove={
                     activeMobileWidget.type === "ai-chat"
                       ? undefined
@@ -1936,15 +1845,13 @@ export function BoardPage({
                   }
                   overflowItems={buildWidgetOverflow(activeMobileWidget)}
                   headerLeft={mobileSwitcherTrigger}
-                  headerExtra={renderWidgetHeaderExtra?.(activeMobileWidget)}
+                  headerExtra={renderWidgetHeaderExtra(activeMobileWidget)}
                 >
-                  {renderWidgetBody(activeMobileWidget, false)}
+                  {renderWidgetBody(activeMobileWidget)}
                 </WidgetFrame>
               ) : null}
             </div>
           )}
-
-          {pluginCtx && renderBoardOverlay ? renderBoardOverlay(pluginCtx) : null}
         </div>
       ) : null}
 
@@ -1963,7 +1870,23 @@ export function BoardPage({
         onCreate={handleAddManualCard}
       />
 
-      {pluginCtx && renderExtraModals ? renderExtraModals(pluginCtx) : null}
+      <PromoteWidgetModal
+        manifest={promotingManifest}
+        onClose={() => setPromotingManifest(null)}
+        onPromote={handlePromoteWidget}
+      />
+
+      <WidgetLibraryModal
+        isOpen={libraryOpen}
+        boardId={boardId}
+        boardLocalWidgets={boardLocalManifests}
+        onClose={() => setLibraryOpen(false)}
+        onPromoteRequest={(m) => {
+          setLibraryOpen(false);
+          setPromotingManifest(m);
+        }}
+        onChanged={() => void loadManifests()}
+      />
     </AppShell>
   );
 }

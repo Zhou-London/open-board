@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { Button, Chip, Dropdown, Label, Surface, Tooltip } from "@heroui/react";
 import { ChevronDown, Minimize2, MoreHorizontal } from "lucide-react";
 import type { Widget, WidgetLayout } from "../../../core/types";
+import { useI18n } from "../../lib/i18n";
 import { getWidgetTypeLabel } from "../../lib/labels";
 
 export interface OverflowMenuItem {
@@ -21,7 +22,6 @@ interface WidgetFrameProps {
   onToggleFullscreen: () => void;
   onBringToFront: () => void;
   onLayoutChange: (nextLayout: WidgetLayout) => void;
-  onInteractChange: (interacting: boolean) => void;
   onRemove?: () => void;
   overflowItems?: OverflowMenuItem[];
   headerLeft?: ReactNode;
@@ -46,13 +46,13 @@ export function WidgetFrame({
   onToggleFullscreen,
   onBringToFront,
   onLayoutChange,
-  onInteractChange,
   onRemove,
   overflowItems,
   headerLeft,
   headerExtra,
   children,
 }: WidgetFrameProps) {
+  const { locale, t } = useI18n();
   const [draftLayout, setDraftLayout] = useState<WidgetLayout | null>(null);
   const dragStateRef = useRef<{
     kind: "drag" | "resize";
@@ -63,7 +63,11 @@ export function WidgetFrame({
 
   const activeLayout = draftLayout ?? widget.layout;
   const isMinimized = mode === "board" && !isFullscreen && Boolean(activeLayout.minimized);
-  const widgetTitle = widget.title || getWidgetTypeLabel(widget.type);
+  const widgetTitle =
+    widget.type === "ai-chat" &&
+    (!widget.title || widget.title === "AI 对话" || widget.title === "AI Chat")
+      ? t("widget.aiChat")
+      : widget.title || getWidgetTypeLabel(widget.type, locale);
 
   const handleToggleMinimize = () => {
     onBringToFront();
@@ -111,7 +115,6 @@ export function WidgetFrame({
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
     onBringToFront();
-    onInteractChange(true);
     dragStateRef.current = {
       kind: "drag",
       startX: event.clientX,
@@ -126,7 +129,6 @@ export function WidgetFrame({
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
     onBringToFront();
-    onInteractChange(true);
     dragStateRef.current = {
       kind: "resize",
       startX: event.clientX,
@@ -165,7 +167,6 @@ export function WidgetFrame({
     const finalLayout = draftLayout;
     dragStateRef.current = null;
     setDraftLayout(null);
-    onInteractChange(false);
     if (
       finalLayout &&
       (finalLayout.x !== drag.origin.x ||
@@ -178,29 +179,21 @@ export function WidgetFrame({
   };
 
   const isAnnotation =
-    (widget.type === "card" || widget.type === "knowledge-card") &&
+    widget.type === "card" &&
     (widget.data as { variant?: string }).variant === "annotation";
-  const isUnderstood =
-    ((widget.type === "card" || widget.type === "knowledge-card") &&
-      (widget.data as { variant?: string }).variant !== "annotation" &&
-      (widget.data as { masteryStatus?: string }).masteryStatus === "understood") ||
-    (widget.type === "interactive-web" &&
-      widget.data.masteryStatus === "understood");
 
   const surfaceElevationClass = isAnnotation
     ? "bg-danger-soft ring-1 ring-danger/25 shadow-surface"
-    : isUnderstood
-      ? "ring-1 ring-success/40 shadow-surface"
-      : mode === "board" || isFullscreen
-        ? "shadow-surface"
-        : "";
+    : mode === "board" || isFullscreen
+      ? "shadow-surface"
+      : "";
 
   const combinedMenuItems: OverflowMenuItem[] = [
     ...(!isFullscreen
       ? [
           {
             id: "__fullscreen__",
-            label: "全屏显示",
+            label: t("common.fullscreen"),
             variant: "default" as const,
             onAction: onToggleFullscreen,
           },
@@ -211,7 +204,7 @@ export function WidgetFrame({
       ? [
           {
             id: "__remove__",
-            label: "移除组件",
+            label: t("widget.delete"),
             variant: "danger" as const,
             onAction: onRemove,
           },
@@ -287,7 +280,11 @@ export function WidgetFrame({
                   isIconOnly
                   variant="ghost"
                   size="sm"
-                  aria-label={isMinimized ? `展开${widgetTitle}` : `折叠${widgetTitle}`}
+                  aria-label={
+                    isMinimized
+                      ? t("widget.expand", { title: widgetTitle })
+                      : t("widget.collapse", { title: widgetTitle })
+                  }
                   aria-expanded={!isMinimized}
                   onPress={handleToggleMinimize}
                 >
@@ -299,7 +296,7 @@ export function WidgetFrame({
                   />
                 </Button>
                 <Tooltip.Content>
-                  <p>{isMinimized ? "展开组件" : "折叠组件"}</p>
+                  <p>{isMinimized ? t("widget.expandTooltip") : t("widget.collapseTooltip")}</p>
                 </Tooltip.Content>
               </Tooltip>
             ) : null}
@@ -312,7 +309,7 @@ export function WidgetFrame({
             )}
             {isAnnotation ? (
               <Chip size="sm" color="danger" variant="soft" className="shrink-0">
-                <Chip.Label>批注</Chip.Label>
+                <Chip.Label>{t("widget.annotation")}</Chip.Label>
               </Chip>
             ) : null}
           </div>
@@ -326,7 +323,7 @@ export function WidgetFrame({
                   isIconOnly
                   variant="ghost"
                   size="sm"
-                  aria-label={`${widget.title || getWidgetTypeLabel(widget.type)}更多操作`}
+                  aria-label={t("widget.moreActionsFor", { title: widgetTitle })}
                 >
                   <MoreHorizontal className="size-4" aria-hidden="true" />
                 </Button>
@@ -356,11 +353,11 @@ export function WidgetFrame({
               <Button
                 variant="secondary"
                 size="sm"
-                aria-label="退出全屏"
+                aria-label={t("common.exitFullscreen")}
                 onPress={onToggleFullscreen}
               >
                 <Minimize2 className="size-4" aria-hidden="true" />
-                <span>退出全屏</span>
+                <span>{t("common.exitFullscreen")}</span>
               </Button>
             ) : null}
           </div>
@@ -380,7 +377,7 @@ export function WidgetFrame({
         {mode === "board" && !isFullscreen && !isMinimized ? (
           <button
             type="button"
-            aria-label={`调整${widget.title}尺寸`}
+            aria-label={t("widget.resize", { title: widgetTitle })}
             onPointerDown={handleResizePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}

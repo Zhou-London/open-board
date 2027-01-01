@@ -1,8 +1,5 @@
-/**
- * @open-board/core — Shared TypeScript contracts for Open Board (Server, Web, Plugins).
- */
-
 export type ThemePreference = 'system' | 'light' | 'dark';
+export type LocalePreference = 'system' | 'zh' | 'en';
 export type FontSizePreference = 'sm' | 'md' | 'lg' | 'xl';
 export type FontFamilyPreference = 'noto-sans' | 'system' | 'wenkai';
 export type PermissionMode = 'auto' | 'ask';
@@ -12,15 +9,12 @@ export interface OpenBoardSettings {
   penIdleDelayMs: number;
   penOnly: boolean;
   theme: ThemePreference;
+  locale: LocalePreference;
   fontSize: FontSizePreference;
   fontFamily: FontFamilyPreference;
   defaultAgentId: string | null;
   defaultPermissionMode: PermissionMode;
 }
-
-// ---------------------------------------------------------------------------
-// ACP Agents & Sessions
-// ---------------------------------------------------------------------------
 
 export interface AcpAgentCapabilities {
   loadSession: boolean;
@@ -57,7 +51,6 @@ export interface AcpSessionSummary {
   hasBoard: boolean;
   widgetCount: number;
   permissionMode: PermissionMode;
-  pluginId?: string | null;
 }
 
 export interface ProjectSessionGroup {
@@ -74,28 +67,31 @@ export interface AgentSessionsResponse {
   boardSessionsCount: number;
 }
 
-// ---------------------------------------------------------------------------
-// Widgets & Spatial Whiteboard
-// ---------------------------------------------------------------------------
+export type WidgetChrome = 'frame' | 'frameless';
+export type WidgetScope = 'builtin' | 'library' | 'board';
 
-export type CoreWidgetType =
-  | 'ai-chat'
-  | 'card'
-  | 'knowledge-card' // Backwards-compatible alias for card (used by existing Vault boards)
-  | 'interactive-web'
-  | 'ink-group'
-  | 'sketch'
-  | 'file-preview';
+export interface WidgetManifest {
+  type: string;
+  name: string;
+  description: string;
+  chrome: WidgetChrome;
+  defaultSize: { w: number; h: number };
+  propsSchema: Record<string, unknown>;
+  scope: WidgetScope;
+  boardId?: string;
+  version: number;
+  updatedAt: string;
+}
 
+export interface WidgetDefinition extends WidgetManifest {
+  code?: string;
+}
+
+export type CoreWidgetType = 'ai-chat' | 'ink-group' | 'card' | 'file-preview';
 export type WidgetType = CoreWidgetType | (string & {});
 
 export type ObserveState = 'idle' | 'watching' | 'seen' | 'annotated';
-
-export type BoardIntentType =
-  | 'chat'
-  | 'pen_idle_observe'
-  | 'generate_widget'
-  | (string & {});
+export type BoardIntentType = 'chat' | 'pen_idle_observe' | (string & {});
 
 export interface WidgetLayout {
   x: number;
@@ -116,9 +112,19 @@ export interface ChatAttachment {
 export interface ToolEventSummary {
   id: string;
   name: string;
+  kind?: string;
   status: 'running' | 'completed' | 'failed';
   label: string;
+  detail?: string;
+  output?: string;
+  startedAt: string;
   updatedAt: string;
+  durationMs?: number;
+}
+
+export interface AgentPlanEntry {
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed';
 }
 
 export interface ChatMessage {
@@ -128,8 +134,11 @@ export interface ChatMessage {
   createdAt: string;
   intent?: BoardIntentType;
   streaming?: boolean;
-  attachments?: ChatAttachment[];
+  thought?: string;
+  plan?: AgentPlanEntry[];
   toolEvents?: ToolEventSummary[];
+  turnDurationMs?: number;
+  attachments?: ChatAttachment[];
 }
 
 export interface AiChatWidgetData {
@@ -146,7 +155,6 @@ export interface SketchStroke {
   tool: SketchTool;
   color: string;
   size: number;
-  /** Array of [x, y, pressure] tuples */
   points: [number, number, number][];
 }
 
@@ -155,16 +163,13 @@ export interface SketchWidgetData {
   revision: number;
   background?: 'paper' | 'grid' | 'blank';
   lastObservedRevision?: number;
-  lastExportedPath?: string;
 }
 
 export interface InkGroupWidgetData {
-  /** Strokes stored in local coordinates relative to layout.x / layout.y */
   strokes: SketchStroke[];
   revision: number;
   label?: string;
   lastObservedRevision?: number;
-  lastExportedPath?: string;
 }
 
 export type CardVariant = 'note' | 'concept' | 'annotation' | 'summary';
@@ -174,36 +179,13 @@ export interface CardWidgetData {
   markdown: string;
   anchorWidgetId?: string;
   tags?: string[];
-  /** Optional plugin-managed metadata (e.g. masteryStatus / clarifyCount for vault-study) */
-  masteryStatus?: 'unread' | 'understood' | 'confused';
-  clarifyCount?: number;
-  supersededByIds?: string[];
-  replacesWidgetId?: string;
-}
-
-export interface InteractiveWebWidgetData {
-  htmlUrl: string;
-  description?: string;
-  version: number;
-  telemetry?: Record<string, unknown>;
-  telemetryUpdatedAt?: string;
-  masteryStatus?: 'unread' | 'understood' | 'confused';
-  clarifyCount?: number;
-  supersededByIds?: string[];
-  replacesWidgetId?: string;
 }
 
 export interface FilePreviewWidgetData {
   relPath: string;
-  absPath?: string;
-  language: string;
-  content: string;
-  totalLines: number;
   startLine?: number;
   endLine?: number;
   highlightLines?: [number, number];
-  truncated?: boolean;
-  updatedAt?: string;
 }
 
 export interface WidgetBase {
@@ -215,7 +197,6 @@ export interface WidgetBase {
   updatedAt: string;
   createdBy: 'system' | 'user' | 'ai';
   locked?: boolean;
-  collapsed?: boolean;
 }
 
 export interface AiChatWidget extends WidgetBase {
@@ -223,24 +204,14 @@ export interface AiChatWidget extends WidgetBase {
   data: AiChatWidgetData;
 }
 
-export interface CardWidget extends WidgetBase {
-  type: 'card' | 'knowledge-card';
-  data: CardWidgetData;
-}
-
-export interface InteractiveWebWidget extends WidgetBase {
-  type: 'interactive-web';
-  data: InteractiveWebWidgetData;
-}
-
 export interface InkGroupWidget extends WidgetBase {
   type: 'ink-group';
   data: InkGroupWidgetData;
 }
 
-export interface SketchWidget extends WidgetBase {
-  type: 'sketch';
-  data: SketchWidgetData;
+export interface CardWidget extends WidgetBase {
+  type: 'card';
+  data: CardWidgetData;
 }
 
 export interface FilePreviewWidget extends WidgetBase {
@@ -248,21 +219,17 @@ export interface FilePreviewWidget extends WidgetBase {
   data: FilePreviewWidgetData;
 }
 
-export interface PluginWidget<TType extends string = string, TData = Record<string, unknown>>
-  extends WidgetBase {
-  type: TType;
+export interface CustomWidget<TData = Record<string, unknown>> extends WidgetBase {
+  type: string;
   data: TData;
 }
 
-export type CoreWidget =
+export type Widget =
   | AiChatWidget
-  | CardWidget
-  | InteractiveWebWidget
   | InkGroupWidget
-  | SketchWidget
-  | FilePreviewWidget;
-
-export type Widget = CoreWidget | PluginWidget;
+  | CardWidget
+  | FilePreviewWidget
+  | CustomWidget;
 
 export interface BoardViewport {
   x: number;
@@ -278,22 +245,11 @@ export interface BoardState {
   sessionId?: string | null;
   cwd?: string;
   permissionMode?: PermissionMode;
-  pluginId?: string | null;
-  /** Optional legacy/plugin identifiers preserved for existing Vault boards */
-  slug?: string;
-  nodeId?: string;
   revision: number;
   updatedAt: string;
   viewport: BoardViewport;
   widgets: Widget[];
-  /** Plugin-managed board state (e.g. pendingArchive) */
-  pluginState?: Record<string, unknown>;
-  pendingArchive?: unknown;
 }
-
-// ---------------------------------------------------------------------------
-// File Browser (Read-only code/file preview scoped to board cwd)
-// ---------------------------------------------------------------------------
 
 export interface FileTreeEntry {
   name: string;
@@ -312,7 +268,6 @@ export interface FileListResponse {
 export interface FileReadResponse {
   cwd: string;
   relPath: string;
-  absPath: string;
   language: string;
   content: string;
   totalLines: number;
@@ -320,10 +275,6 @@ export interface FileReadResponse {
   endLine: number;
   truncated: boolean;
 }
-
-// ---------------------------------------------------------------------------
-// Permissions
-// ---------------------------------------------------------------------------
 
 export interface PermissionOption {
   optionId: string;
@@ -349,10 +300,6 @@ export interface PermissionResolveRequest {
   decision: 'allow_once' | 'allow_always' | 'reject';
   optionId?: string;
 }
-
-// ---------------------------------------------------------------------------
-// API Requests & Responses
-// ---------------------------------------------------------------------------
 
 export interface CreateSessionBoardRequest {
   agentId: string;
@@ -385,8 +332,6 @@ export interface BoardIntentRequest {
   audioMimeType?: string;
   sketchWidgetId?: string;
   sketchRevision?: number;
-  widgetPrompt?: string;
-  /** Extensible fields for plugin intents */
   [key: string]: unknown;
 }
 
@@ -398,9 +343,11 @@ export interface BoardIntentResponse {
   reason?: string;
 }
 
-export interface WidgetTelemetryRequest {
-  widgetId: string;
-  state: Record<string, unknown>;
+export interface PromoteWidgetRequest {
+  targetType?: string;
+  name?: string;
+  description?: string;
+  overwrite?: boolean;
 }
 
 export interface HealthResponse {
@@ -414,10 +361,6 @@ export interface HealthResponse {
   extensions: string[];
   uptimeSec: number;
 }
-
-// ---------------------------------------------------------------------------
-// WebSocket Protocol
-// ---------------------------------------------------------------------------
 
 export type WsClientMessage =
   | { type: 'subscribe'; roomKey: string }
@@ -435,12 +378,33 @@ export type WsEvent =
       highlightWidgetId?: string;
     }
   | {
+      type: 'widget_registry_changed';
+      roomKey: string;
+      widgetType: string;
+      scope: WidgetScope;
+    }
+  | {
       type: 'ai_turn_start';
       roomKey: string;
       turnId: string;
       intent: BoardIntentType;
       messageId?: string;
       silent?: boolean;
+    }
+  | {
+      type: 'ai_thought_chunk';
+      roomKey: string;
+      turnId: string;
+      messageId: string;
+      delta: string;
+      fullThought: string;
+    }
+  | {
+      type: 'ai_plan_update';
+      roomKey: string;
+      turnId: string;
+      messageId: string;
+      entries: AgentPlanEntry[];
     }
   | {
       type: 'ai_chunk';
@@ -454,6 +418,7 @@ export type WsEvent =
       type: 'ai_tool_event';
       roomKey: string;
       turnId: string;
+      messageId?: string;
       tool: ToolEventSummary;
     }
   | {
@@ -462,6 +427,7 @@ export type WsEvent =
       turnId: string;
       messageId?: string;
       stopReason?: string;
+      durationMs?: number;
       silent?: boolean;
       error?: string;
     }
@@ -475,11 +441,4 @@ export type WsEvent =
     }
   | { type: 'permission_request'; roomKey: string; request: PermissionRequestEvent }
   | { type: 'permission_resolved'; roomKey: string; requestId: string; decision: string }
-  | {
-      type: 'plugin_event';
-      pluginId: string;
-      roomKey: string;
-      eventType: string;
-      payload: unknown;
-    }
   | { type: 'error'; roomKey?: string; message: string };

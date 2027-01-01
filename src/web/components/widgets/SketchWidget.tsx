@@ -25,6 +25,7 @@ import {
   Undo2,
 } from "lucide-react";
 import type { SketchStroke, SketchTool, SketchWidgetData } from "../../../core/types";
+import { useI18n } from "../../lib/i18n";
 import {
   getInkSwatches,
   getSvgPathFromStroke,
@@ -56,7 +57,8 @@ export function SketchWidget({
   extraAction,
 }: SketchWidgetProps) {
   const { resolved: theme } = useTheme();
-  const [swatches, setSwatches] = useState<InkSwatchOption[]>(() => getInkSwatches(theme));
+  const { locale, t } = useI18n();
+  const [swatches, setSwatches] = useState<InkSwatchOption[]>(() => getInkSwatches(theme, locale));
   const [tool, setTool] = useState<SketchTool>("pen");
   const [colorToken, setColorToken] = useState<string>("ink");
   const [colorPopoverOpen, setColorPopoverOpen] = useState(false);
@@ -72,8 +74,8 @@ export function SketchWidget({
   const strokes = data.strokes;
 
   useEffect(() => {
-    setSwatches(getInkSwatches(theme));
-  }, [theme]);
+    setSwatches(getInkSwatches(theme, locale));
+  }, [theme, locale]);
 
   useEffect(() => {
     return () => {
@@ -271,14 +273,13 @@ export function SketchWidget({
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      {/* Toolbar on crisp bg-surface so Switch OFF track and ToggleButtonGroup stay high-contrast */}
       <div className="shrink-0 px-3 md:px-4 py-2 border-b border-separator bg-surface flex flex-wrap items-center justify-between gap-2">
-        <Toolbar aria-label="草稿纸工具" className="flex items-center gap-1 md:gap-2">
+        <Toolbar aria-label={t("sketch.toolbar")} className="flex items-center gap-1 md:gap-2">
           <ToggleButtonGroup
             size="sm"
             selectionMode="single"
             disallowEmptySelection
-            aria-label="笔刷工具"
+            aria-label={t("sketch.brushTools")}
             selectedKeys={new Set([tool])}
             onSelectionChange={(keys) => {
               const picked = Array.from(keys)[0];
@@ -288,41 +289,40 @@ export function SketchWidget({
             }}
           >
             <Tooltip delay={400}>
-              <ToggleButton isIconOnly id="pen" aria-label="钢笔">
+              <ToggleButton isIconOnly id="pen" aria-label={t("sketch.pen")}>
                 <Pen className="size-4" aria-hidden="true" />
               </ToggleButton>
               <Tooltip.Content>
-                <p>钢笔</p>
+                <p>{t("sketch.pen")}</p>
               </Tooltip.Content>
             </Tooltip>
             <Tooltip delay={400}>
-              <ToggleButton isIconOnly id="highlighter" aria-label="荧光笔">
+              <ToggleButton isIconOnly id="highlighter" aria-label={t("palette.highlighter")}>
                 <ToggleButtonGroup.Separator />
                 <Highlighter className="size-4" aria-hidden="true" />
               </ToggleButton>
               <Tooltip.Content>
-                <p>荧光笔</p>
+                <p>{t("palette.highlighter")}</p>
               </Tooltip.Content>
             </Tooltip>
             <Tooltip delay={400}>
-              <ToggleButton isIconOnly id="eraser" aria-label="橡皮">
+              <ToggleButton isIconOnly id="eraser" aria-label={t("palette.eraser")}>
                 <ToggleButtonGroup.Separator />
                 <Eraser className="size-4" aria-hidden="true" />
               </ToggleButton>
               <Tooltip.Content>
-                <p>橡皮</p>
+                <p>{t("palette.eraser")}</p>
               </Tooltip.Content>
             </Tooltip>
           </ToggleButtonGroup>
 
-          {/* Mobile (<768px): single compact active-color swatch button opening a HeroUI Popover */}
           <div className="md:hidden">
             <Popover isOpen={colorPopoverOpen} onOpenChange={setColorPopoverOpen}>
               <Button
                 isIconOnly
                 size="sm"
                 variant="ghost"
-                aria-label={`笔迹颜色：${activeSwatch.label}`}
+                aria-label={t("sketch.strokeColorAria", { label: activeSwatch.label })}
                 data-mobile-color-trigger="true"
               >
                 <ColorSwatch
@@ -333,11 +333,11 @@ export function SketchWidget({
                 />
               </Button>
               <Popover.Content placement="bottom start" offset={6}>
-                <Popover.Dialog aria-label="选择笔迹颜色" className="p-2 flex items-center">
+                <Popover.Dialog aria-label={t("sketch.chooseStrokeColor")} className="p-2 flex items-center">
                   <ColorSwatchPicker
                     key={`mobile-${theme}`}
                     size="md"
-                    aria-label="笔迹颜色"
+                    aria-label={t("sketch.strokeColor")}
                     value={parseColor(activeSwatch.hex)}
                     onChange={(color) => handleSelectColor(color, true)}
                   >
@@ -345,7 +345,7 @@ export function SketchWidget({
                       <ColorSwatchPicker.Item
                         key={`mobile-${theme}-${ink.token}-${ink.hex}`}
                         color={ink.hex}
-                        aria-label={`颜色：${ink.label}`}
+                        aria-label={t("palette.colorAria", { label: ink.label })}
                       >
                         <ColorSwatchPicker.Swatch />
                         <ColorSwatchPicker.Indicator />
@@ -357,12 +357,11 @@ export function SketchWidget({
             </Popover>
           </div>
 
-          {/* Tablet / Desktop (>=768px): inline ColorSwatchPicker */}
           <div className="hidden md:flex items-center">
             <ColorSwatchPicker
               key={theme}
               size="sm"
-              aria-label="笔迹颜色"
+              aria-label={t("sketch.strokeColor")}
               value={parseColor(activeSwatch.hex)}
               onChange={(color) => handleSelectColor(color)}
             >
@@ -370,7 +369,7 @@ export function SketchWidget({
                 <ColorSwatchPicker.Item
                   key={`${theme}-${ink.token}-${ink.hex}`}
                   color={ink.hex}
-                  aria-label={`颜色：${ink.label}`}
+                  aria-label={t("palette.colorAria", { label: ink.label })}
                 >
                   <ColorSwatchPicker.Swatch />
                   <ColorSwatchPicker.Indicator />
@@ -387,7 +386,7 @@ export function SketchWidget({
                 <Switch.Control>
                   <Switch.Thumb />
                 </Switch.Control>
-                <Label className="text-xs font-normal text-foreground">仅手写笔</Label>
+                <Label className="text-xs font-normal text-foreground">{t("sketch.penOnly")}</Label>
               </Switch.Content>
             </Switch>
           </div>
@@ -401,14 +400,14 @@ export function SketchWidget({
                 isIconOnly
                 size="sm"
                 variant="ghost"
-                aria-label="撤销"
+                aria-label={t("palette.undo")}
                 isDisabled={strokes.length === 0}
                 onPress={handleUndo}
               >
                 <Undo2 className="size-4" aria-hidden="true" />
               </Button>
               <Tooltip.Content>
-                <p>撤销</p>
+                <p>{t("palette.undo")}</p>
               </Tooltip.Content>
             </Tooltip>
             <Tooltip delay={400}>
@@ -416,20 +415,20 @@ export function SketchWidget({
                 isIconOnly
                 size="sm"
                 variant="ghost"
-                aria-label="重做"
+                aria-label={t("palette.redo")}
                 isDisabled={redoStack.length === 0}
                 onPress={handleRedo}
               >
                 <Redo2 className="size-4" aria-hidden="true" />
               </Button>
               <Tooltip.Content>
-                <p>重做</p>
+                <p>{t("palette.redo")}</p>
               </Tooltip.Content>
             </Tooltip>
           </ButtonGroup>
 
           <Dropdown>
-            <Button isIconOnly size="sm" variant="ghost" aria-label="草稿纸更多操作">
+            <Button isIconOnly size="sm" variant="ghost" aria-label={t("sketch.moreActions")}>
               <MoreHorizontal className="size-4" aria-hidden="true" />
             </Button>
             <Dropdown.Popover placement="bottom end" className="min-w-40">
@@ -441,23 +440,25 @@ export function SketchWidget({
                   else if (id === "clear") handleClear();
                 }}
               >
-                <Dropdown.Item id="pen-only" textValue="切换仅手写笔">
-                  <Label>{penOnlyMode ? "关闭仅手写笔" : "开启仅手写笔"}</Label>
+                <Dropdown.Item id="pen-only" textValue={t("sketch.togglePenOnly")}>
+                  <Label>
+                    {penOnlyMode ? t("sketch.disablePenOnly") : t("sketch.enablePenOnly")}
+                  </Label>
                 </Dropdown.Item>
                 <Dropdown.Item
                   id="export"
-                  textValue="导出草图 PNG"
+                  textValue={t("sketch.exportPng")}
                   isDisabled={strokes.length === 0}
                 >
-                  <Label>导出图片</Label>
+                  <Label>{t("common.exportImage")}</Label>
                 </Dropdown.Item>
                 <Dropdown.Item
                   id="clear"
-                  textValue="清空草稿纸"
+                  textValue={t("sketch.clear")}
                   variant="danger"
                   isDisabled={strokes.length === 0}
                 >
-                  <Label>清空草稿纸</Label>
+                  <Label>{t("sketch.clear")}</Label>
                 </Dropdown.Item>
               </Dropdown.Menu>
             </Dropdown.Popover>
@@ -465,7 +466,6 @@ export function SketchWidget({
         </div>
       </div>
 
-      {/* Drawing canvas surface strictly using HeroUI surface + board-dot tokens */}
       <div
         className="flex-1 min-h-0 relative overflow-hidden bg-surface"
         style={{
@@ -485,7 +485,7 @@ export function SketchWidget({
           onPointerUp={finishStroke}
           onPointerCancel={finishStroke}
           className="w-full h-full block touch-none cursor-crosshair select-none"
-          aria-label="手绘草稿画布"
+          aria-label={t("sketch.canvasAria")}
         >
           {renderedStrokes.map((st) => (
             <path key={st.id} d={st.d} fill={st.fill} fillOpacity={st.opacity} />
@@ -495,7 +495,7 @@ export function SketchWidget({
         {strokes.length === 0 && !activeStroke ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4">
             <span className="text-xs text-muted">
-              {penOnlyMode ? "使用 Apple Pencil 书写或推导" : "在此画图、列公式或推演思路"}
+              {penOnlyMode ? t("sketch.placeholderPenOnly") : t("sketch.placeholderDefault")}
             </span>
           </div>
         ) : null}

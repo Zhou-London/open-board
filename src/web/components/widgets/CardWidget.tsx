@@ -1,21 +1,17 @@
 import { Chip, ScrollShadow, Separator } from "@heroui/react";
-import type { CardWidget as CardWidgetType } from "../../../core/types";
+import type { CardWidgetData } from "../../../core/types";
+import type { WidgetComponentProps } from "../../widgets/sdk";
 import { RichMarkdown } from "../RichMarkdown";
 
-interface CardWidgetProps {
-  widget: CardWidgetType;
-  slug?: string;
-  assetBaseUrl?: string;
-}
-
-export function CardWidget({ widget, slug, assetBaseUrl }: CardWidgetProps) {
-  const { markdown, tags } = widget.data;
+export function CardWidget({ data }: WidgetComponentProps<CardWidgetData>) {
+  const markdown = typeof data?.markdown === "string" ? data.markdown : "";
+  const tags = Array.isArray(data?.tags) ? data.tags : [];
 
   return (
     <ScrollShadow className="flex-1 min-h-0 p-4 md:p-5 select-text">
       <div className="studio-reading-measure flex flex-col gap-4">
-        <RichMarkdown markdown={markdown} slug={slug} assetBaseUrl={assetBaseUrl} />
-        {tags && tags.length > 0 ? (
+        <RichMarkdown markdown={markdown} />
+        {tags.length > 0 ? (
           <>
             <Separator />
             <div className="flex flex-wrap items-center gap-2">

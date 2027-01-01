@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Alert, Button, Modal, Spinner, Surface } from "@heroui/react";
 import type { PermissionRequestEvent } from "../../../core/types";
+import { useI18n } from "../../lib/i18n";
 
 interface PermissionModalProps {
   request: PermissionRequestEvent | null;
@@ -8,6 +9,7 @@ interface PermissionModalProps {
 }
 
 export function PermissionModal({ request, onResolve }: PermissionModalProps) {
+  const { t } = useI18n();
   const [submitting, setSubmitting] = useState<"allow_once" | "reject" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -18,7 +20,7 @@ export function PermissionModal({ request, onResolve }: PermissionModalProps) {
     try {
       await onResolve(request.requestId, decision);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "提交确认失败，请重试。");
+      setError(err instanceof Error ? err.message : t("permission.submitError"));
     } finally {
       setSubmitting(null);
     }
@@ -34,7 +36,7 @@ export function PermissionModal({ request, onResolve }: PermissionModalProps) {
         <Modal.Dialog>
           <Modal.Header>
             <Modal.Heading className="text-base md:text-2xl font-semibold">
-              需要确认操作权限
+              {t("permission.title")}
             </Modal.Heading>
           </Modal.Header>
 
@@ -76,7 +78,7 @@ export function PermissionModal({ request, onResolve }: PermissionModalProps) {
               onPress={() => void handleDecision("reject")}
             >
               {submitting === "reject" ? <Spinner size="sm" color="current" /> : null}
-              <span>拒绝</span>
+              <span>{t("permission.reject")}</span>
             </Button>
             <Button
               variant="primary"
@@ -85,7 +87,7 @@ export function PermissionModal({ request, onResolve }: PermissionModalProps) {
               onPress={() => void handleDecision("allow_once")}
             >
               {submitting === "allow_once" ? <Spinner size="sm" color="current" /> : null}
-              <span>允许</span>
+              <span>{t("permission.allow")}</span>
             </Button>
           </Modal.Footer>
         </Modal.Dialog>

@@ -12,11 +12,13 @@ import {
 import type {
   FontFamilyPreference,
   FontSizePreference,
+  LocalePreference,
   OpenBoardSettings,
   PermissionMode,
   ThemePreference,
 } from "../../../core/types";
-import { useStudioSettings } from "../../lib/settings";
+import { formatMessage, resolveLocale, useI18n } from "../../lib/i18n";
+import { useOpenBoardSettings } from "../../lib/settings";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -24,16 +26,19 @@ interface SettingsModalProps {
 }
 
 export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
-  const { settings, saving, updateSettings } = useStudioSettings();
+  const { settings, saving, updateSettings } = useOpenBoardSettings();
+  const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
 
   const applyChange = async (patch: Partial<OpenBoardSettings>) => {
+    if (saving) return;
     setError(null);
+    const nextLocale = resolveLocale(patch.locale ?? settings.locale);
     try {
-      await updateSettings(patch);
-      toast.success("设置已更新");
+      const saved = await updateSettings(patch);
+      toast.success(formatMessage(resolveLocale(saved.locale), "settings.saved"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "保存设置失败，请稍后重试。");
+      setError(err instanceof Error ? err.message : formatMessage(nextLocale, "settings.saveError"));
     }
   };
 
@@ -51,7 +56,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
         <Modal.Dialog>
           <Modal.CloseTrigger />
           <Modal.Header>
-            <Modal.Heading className="text-2xl font-semibold">工作台设置</Modal.Heading>
+            <Modal.Heading className="text-2xl font-semibold">{t("settings.title")}</Modal.Heading>
           </Modal.Header>
 
           <Modal.Body className="flex flex-col gap-6 pt-2">
@@ -64,15 +69,45 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
               </Alert>
             ) : null}
 
-            {/* Theme, Reading Font Size & Family */}
             <div className="flex flex-col gap-4">
               <div className="flex flex-col gap-2">
+                <Label id="settings-locale-label" className="text-sm font-medium text-foreground">
+                  {t("settings.language")}
+                </Label>
+                <Tabs
+                  selectedKey={settings.locale}
+                  onSelectionChange={(key) => {
+                    const val = String(key);
+                    if (val === "system" || val === "zh" || val === "en") {
+                      void applyChange({ locale: val as LocalePreference });
+                    }
+                  }}
+                >
+                  <Tabs.ListContainer>
+                    <Tabs.List aria-labelledby="settings-locale-label">
+                      <Tabs.Tab id="system" data-testid="locale-system">
+                        {t("settings.languageSystem")}
+                        <Tabs.Indicator />
+                      </Tabs.Tab>
+                      <Tabs.Tab id="zh" data-testid="locale-zh">
+                        {t("settings.languageZh")}
+                        <Tabs.Indicator />
+                      </Tabs.Tab>
+                      <Tabs.Tab id="en" data-testid="locale-en">
+                        {t("settings.languageEn")}
+                        <Tabs.Indicator />
+                      </Tabs.Tab>
+                    </Tabs.List>
+                  </Tabs.ListContainer>
+                </Tabs>
+              </div>
+
+              <div className="flex flex-col gap-2">
                 <Label id="settings-theme-label" className="text-sm font-medium text-foreground">
-                  外观主题
+                  {t("settings.theme")}
                 </Label>
                 <Tabs
                   selectedKey={settings.theme}
-                  isDisabled={saving}
                   onSelectionChange={(key) => {
                     const val = String(key);
                     if (val === "system" || val === "light" || val === "dark") {
@@ -83,15 +118,15 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                   <Tabs.ListContainer>
                     <Tabs.List aria-labelledby="settings-theme-label">
                       <Tabs.Tab id="system">
-                        跟随系统
+                        {t("settings.themeSystem")}
                         <Tabs.Indicator />
                       </Tabs.Tab>
                       <Tabs.Tab id="light">
-                        浅色
+                        {t("settings.themeLight")}
                         <Tabs.Indicator />
                       </Tabs.Tab>
                       <Tabs.Tab id="dark">
-                        深色
+                        {t("settings.themeDark")}
                         <Tabs.Indicator />
                       </Tabs.Tab>
                     </Tabs.List>
@@ -101,11 +136,10 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
 
               <div className="flex flex-col gap-2">
                 <Label id="settings-font-size-label" className="text-sm font-medium text-foreground">
-                  阅读字号
+                  {t("settings.fontSize")}
                 </Label>
                 <Tabs
                   selectedKey={settings.fontSize}
-                  isDisabled={saving}
                   onSelectionChange={(key) => {
                     const val = String(key);
                     if (val === "sm" || val === "md" || val === "lg" || val === "xl") {
@@ -116,19 +150,19 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                   <Tabs.ListContainer>
                     <Tabs.List aria-labelledby="settings-font-size-label">
                       <Tabs.Tab id="sm" className="px-2 xs:px-4 whitespace-nowrap">
-                        小
+                        {t("settings.fontSizeSm")}
                         <Tabs.Indicator />
                       </Tabs.Tab>
                       <Tabs.Tab id="md" className="px-2 xs:px-4 whitespace-nowrap">
-                        标准
+                        {t("settings.fontSizeMd")}
                         <Tabs.Indicator />
                       </Tabs.Tab>
                       <Tabs.Tab id="lg" className="px-2 xs:px-4 whitespace-nowrap">
-                        大
+                        {t("settings.fontSizeLg")}
                         <Tabs.Indicator />
                       </Tabs.Tab>
                       <Tabs.Tab id="xl" className="px-2 xs:px-4 whitespace-nowrap">
-                        特大
+                        {t("settings.fontSizeXl")}
                         <Tabs.Indicator />
                       </Tabs.Tab>
                     </Tabs.List>
@@ -138,11 +172,10 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
 
               <div className="flex flex-col gap-2">
                 <Label id="settings-font-family-label" className="text-sm font-medium text-foreground">
-                  阅读字体
+                  {t("settings.fontFamily")}
                 </Label>
                 <Tabs
                   selectedKey={settings.fontFamily}
-                  isDisabled={saving}
                   onSelectionChange={(key) => {
                     const val = String(key);
                     if (val === "noto-sans" || val === "system" || val === "wenkai") {
@@ -153,15 +186,15 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                   <Tabs.ListContainer>
                     <Tabs.List aria-labelledby="settings-font-family-label">
                       <Tabs.Tab id="noto-sans" className="px-2 xs:px-4 whitespace-nowrap">
-                        思源黑体
+                        {t("settings.fontFamilyNoto")}
                         <Tabs.Indicator />
                       </Tabs.Tab>
                       <Tabs.Tab id="system" className="px-2 xs:px-4 whitespace-nowrap">
-                        系统默认
+                        {t("settings.fontFamilySystem")}
                         <Tabs.Indicator />
                       </Tabs.Tab>
                       <Tabs.Tab id="wenkai" className="px-2 xs:px-4 whitespace-nowrap">
-                        霞鹜文楷
+                        {t("settings.fontFamilyWenkai")}
                         <Tabs.Indicator />
                       </Tabs.Tab>
                     </Tabs.List>
@@ -172,14 +205,12 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
 
             <Separator />
 
-            {/* Default Permission Mode */}
             <div className="flex flex-col gap-2">
               <Label id="settings-perm-label" className="text-sm font-medium text-foreground">
-                新建会话默认权限
+                {t("settings.defaultPermission")}
               </Label>
               <Tabs
                 selectedKey={settings.defaultPermissionMode}
-                isDisabled={saving}
                 onSelectionChange={(key) => {
                   const val = String(key);
                   if (val === "auto" || val === "ask") {
@@ -190,11 +221,11 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 <Tabs.ListContainer>
                   <Tabs.List aria-labelledby="settings-perm-label">
                     <Tabs.Tab id="auto">
-                      自动放行
+                      {t("settings.permissionAuto")}
                       <Tabs.Indicator />
                     </Tabs.Tab>
                     <Tabs.Tab id="ask">
-                      逐项审批
+                      {t("settings.permissionAsk")}
                       <Tabs.Indicator />
                     </Tabs.Tab>
                   </Tabs.List>
@@ -204,16 +235,16 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
 
             <Separator />
 
-            {/* Pen & Ink settings */}
             <div className="flex flex-col gap-4">
               <Switch
                 className="w-full"
                 isSelected={settings.autoObserveOnPenIdle}
-                isDisabled={saving}
                 onChange={(selected) => void applyChange({ autoObserveOnPenIdle: selected })}
               >
                 <Switch.Content className="w-full justify-between">
-                  <Label className="text-sm font-medium text-foreground">停笔自动看图</Label>
+                  <Label className="text-sm font-medium text-foreground">
+                    {t("settings.autoObserve")}
+                  </Label>
                   <Switch.Control>
                     <Switch.Thumb />
                   </Switch.Control>
@@ -222,11 +253,11 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
 
               <div className="flex flex-col gap-2">
                 <Label id="settings-idle-delay-label" className="text-sm font-medium text-foreground">
-                  停笔等待时长
+                  {t("settings.idleDelay")}
                 </Label>
                 <Tabs
                   selectedKey={delayChoice}
-                  isDisabled={saving || !settings.autoObserveOnPenIdle}
+                  isDisabled={!settings.autoObserveOnPenIdle}
                   onSelectionChange={(key) => {
                     const ms = String(key) === "5000" ? 5000 : 3000;
                     void applyChange({ penIdleDelayMs: ms });
@@ -235,11 +266,11 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                   <Tabs.ListContainer>
                     <Tabs.List aria-labelledby="settings-idle-delay-label">
                       <Tabs.Tab id="3000">
-                        3 秒
+                        {t("settings.seconds", { count: 3 })}
                         <Tabs.Indicator />
                       </Tabs.Tab>
                       <Tabs.Tab id="5000">
-                        5 秒
+                        {t("settings.seconds", { count: 5 })}
                         <Tabs.Indicator />
                       </Tabs.Tab>
                     </Tabs.List>
@@ -250,11 +281,12 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
               <Switch
                 className="w-full"
                 isSelected={settings.penOnly}
-                isDisabled={saving}
                 onChange={(selected) => void applyChange({ penOnly: selected })}
               >
                 <Switch.Content className="w-full justify-between">
-                  <Label className="text-sm font-medium text-foreground">仅手写笔绘画</Label>
+                  <Label className="text-sm font-medium text-foreground">
+                    {t("settings.penOnly")}
+                  </Label>
                   <Switch.Control>
                     <Switch.Thumb />
                   </Switch.Control>
@@ -265,7 +297,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
 
           <Modal.Footer>
             <Button variant="primary" onPress={onClose}>
-              完成
+              {t("common.done")}
             </Button>
           </Modal.Footer>
         </Modal.Dialog>

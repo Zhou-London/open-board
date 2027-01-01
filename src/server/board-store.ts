@@ -19,7 +19,6 @@ import {
   type OpenBoardConfigFile,
 } from './config.js';
 
-const SAFE_WIDGET_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const GRID_STEP = 8;
 const PLACEMENT_MARGIN = 24;
 
@@ -40,7 +39,6 @@ export interface BoardIndexEntry {
   cwd: string;
   title: string;
   permissionMode: PermissionMode;
-  pluginId: string | null;
   widgetCount: number;
   updatedAt: string;
 }
@@ -77,7 +75,7 @@ export function findNonOverlappingPosition(
   const width = Math.max(240, snap8(w));
   const height = Math.max(160, snap8(h));
   const activeBoxes = widgets
-    .filter((item) => !item.layout.minimized && !item.collapsed)
+    .filter((item) => !item.layout.minimized)
     .map((item) => ({
       id: item.id,
       x: item.layout.x,
@@ -113,9 +111,8 @@ export function findNonOverlappingPosition(
   }
 
   const startX = 448;
-  const maxX = 1120;
-  const maxY = 4096;
-  for (let y = 24; y <= maxY; y += 32) {
+  const maxX = Math.max(startX, 1256 - width);
+  for (let y = 24; y <= 4096; y += 32) {
     for (let x = startX; x <= maxX; x += 32) {
       const sx = snap8(x);
       const sy = snap8(y);
@@ -161,14 +158,12 @@ export function createEmptyBoard(params: {
   sessionId?: string | null;
   cwd?: string;
   permissionMode?: PermissionMode;
-  pluginId?: string | null;
-  chatTitle?: string;
 }): BoardState {
   const now = new Date().toISOString();
   const aiChat: AiChatWidget = {
     id: 'w-ai-chat',
     type: 'ai-chat',
-    title: params.chatTitle || 'AI 对话',
+    title: 'AI 对话',
     layout: { x: 24, y: 24, w: 400, h: 624, z: 1 },
     createdAt: now,
     updatedAt: now,
@@ -189,7 +184,6 @@ export function createEmptyBoard(params: {
     sessionId: params.sessionId ?? null,
     cwd: params.cwd,
     permissionMode: params.permissionMode ?? 'auto',
-    pluginId: params.pluginId ?? null,
     revision: 0,
     updatedAt: now,
     viewport: { x: 0, y: 0, zoom: 1 },
@@ -197,17 +191,29 @@ export function createEmptyBoard(params: {
   };
 }
 
+function sanitizePersistedWidgets(widgets: Widget[]): Widget[] {
+  return widgets.map((widget) => {
+    if (widget.type !== 'file-preview') return widget;
+    const raw = (widget.data ?? {}) as Record<string, unknown>;
+    const highlight = Array.isArray(raw.highlightLines) && raw.highlightLines.length === 2
+      ? ([Number(raw.highlightLines[0]), Number(raw.highlightLines[1])] as [number, number])
+      : undefined;
+    return {
+      ...widget,
+      data: {
+        relPath: typeof raw.relPath === 'string' ? raw.relPath : '',
+        ...(typeof raw.startLine === 'number' ? { startLine: raw.startLine } : {}),
+        ...(typeof raw.endLine === 'number' ? { endLine: raw.endLine } : {}),
+        ...(highlight ? { highlightLines: highlight } : {}),
+      },
+    };
+  });
+}
+
 async function atomicWriteJson(filePath: string, payload: unknown): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   await fs.writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf-8');
-  await fs.rename(tmp, filePath);
-}
-
-async function atomicWriteText(filePath: string, text: string): Promise<void> {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  await fs.writeFile(tmp, text, 'utf-8');
   await fs.rename(tmp, filePath);
 }
 
@@ -227,32 +233,22 @@ export class BoardStore {
     else this.adapters.push(adapter);
   }
 
-  unregisterAdapter(prefix: string): void {
-    const idx = this.adapters.findIndex((a) => a.prefix === prefix);
-    if (idx >= 0) this.adapters.splice(idx, 1);
-  }
-
   findAdapter(boardId: string): BoardStorageAdapter | null {
-    for (const adapter of this.adapters) {
-      if (boardId.startsWith(adapter.prefix)) return adapter;
-    }
-    return null;
+    return this.adapters.find((adapter) => boardId.startsWith(adapter.prefix)) ?? null;
   }
 
   private withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.writeLocks.get(key) ?? Promise.resolve();
     const next = prev.then(fn, fn);
-    const cleanup = next.then(
-      () => undefined,
-      () => undefined,
+    this.writeLocks.set(
+      key,
+      next.then(
+        () => undefined,
+        () => undefined,
+      ),
     );
-    this.writeLocks.set(key, cleanup);
     return next;
   }
-
-  // -------------------------------------------------------------------------
-  // Config / Settings / Plugins
-  // -------------------------------------------------------------------------
 
   async loadConfig(): Promise<OpenBoardConfigFile> {
     if (!this.configCache) {
@@ -277,10 +273,6 @@ export class BoardStore {
     });
   }
 
-  // -------------------------------------------------------------------------
-  // Board Index (fast lookup of local boards per agent/session)
-  // -------------------------------------------------------------------------
-
   private indexPath(): string {
     return path.join(this.dataDir, 'boards-index.json');
   }
@@ -292,13 +284,12 @@ export class BoardStore {
         return raw.boards;
       }
     } catch {
-      // fresh index
+      // Fresh index on first start
     }
     return {};
   }
 
   async upsertBoardIndex(board: BoardState): Promise<void> {
-    if (board.pluginId) return; // Plugin boards are managed by their own plugin UI
     await this.withLock('boards-index', async () => {
       const boards = await this.loadBoardIndex();
       const parsed = parseSessionBoardId(board.boardId);
@@ -309,8 +300,7 @@ export class BoardStore {
         cwd: board.cwd || process.cwd(),
         title: board.title || '白板会话',
         permissionMode: board.permissionMode ?? 'auto',
-        pluginId: board.pluginId ?? null,
-        widgetCount: board.widgets.filter((w) => !w.collapsed).length,
+        widgetCount: board.widgets.length,
         updatedAt: board.updatedAt || new Date().toISOString(),
       };
       await atomicWriteJson(this.indexPath(), { version: 1, boards } satisfies BoardIndexFile);
@@ -326,10 +316,6 @@ export class BoardStore {
       }
     });
   }
-
-  // -------------------------------------------------------------------------
-  // Board Directory Resolution & CRUD
-  // -------------------------------------------------------------------------
 
   async resolveBoardDir(boardId: string): Promise<string> {
     const adapter = this.findAdapter(boardId);
@@ -352,14 +338,6 @@ export class BoardStore {
     return process.cwd();
   }
 
-  buildWidgetHtmlUrl(boardId: string, widgetId: string): string {
-    const adapter = this.findAdapter(boardId);
-    if (adapter?.buildWidgetHtmlUrl) {
-      return adapter.buildWidgetHtmlUrl(boardId, widgetId);
-    }
-    return `/api/boards/${encodeURIComponent(boardId)}/widgets/${encodeURIComponent(widgetId)}/html`;
-  }
-
   async hasBoard(boardId: string): Promise<boolean> {
     try {
       const dir = await this.resolveBoardDir(boardId);
@@ -379,7 +357,7 @@ export class BoardStore {
         version: 1,
         boardId: raw.boardId || boardId,
         permissionMode: raw.permissionMode === 'ask' ? 'ask' : 'auto',
-        widgets: Array.isArray(raw.widgets) ? raw.widgets : [],
+        widgets: Array.isArray(raw.widgets) ? sanitizePersistedWidgets(raw.widgets) : [],
         viewport: raw.viewport ?? { x: 0, y: 0, zoom: 1 },
       };
       const adapter = this.findAdapter(boardId);
@@ -400,13 +378,11 @@ export class BoardStore {
       sessionId?: string | null;
       cwd?: string;
       permissionMode?: PermissionMode;
-      pluginId?: string | null;
     },
   ): Promise<BoardState> {
     const existing = await this.tryReadBoard(boardId);
-    if (existing) {
-      return existing;
-    }
+    if (existing) return existing;
+
     const parsed = parseSessionBoardId(boardId);
     const created = createEmptyBoard({
       boardId,
@@ -415,7 +391,6 @@ export class BoardStore {
       sessionId: defaults?.sessionId ?? parsed?.sessionId ?? null,
       cwd: defaults?.cwd,
       permissionMode: defaults?.permissionMode ?? 'auto',
-      pluginId: defaults?.pluginId ?? null,
     });
     const adapter = this.findAdapter(boardId);
     if (adapter?.normalizeLoadedBoard) {
@@ -440,6 +415,7 @@ export class BoardStore {
         ...nextBoard,
         version: 1,
         boardId,
+        widgets: sanitizePersistedWidgets(nextBoard.widgets),
         revision: currentRev + 1,
         updatedAt: new Date().toISOString(),
       };
@@ -462,6 +438,7 @@ export class BoardStore {
         ...next,
         version: 1,
         boardId,
+        widgets: sanitizePersistedWidgets(next.widgets),
         revision: (current.revision ?? 0) + 1,
         updatedAt: new Date().toISOString(),
       };
@@ -473,9 +450,8 @@ export class BoardStore {
 
   async deleteBoard(boardId: string): Promise<void> {
     await this.withLock(`board:${boardId}`, async () => {
-      const adapter = this.findAdapter(boardId);
-      if (adapter) {
-        throw new Error('Plugin-managed boards cannot be deleted via generic board endpoint.');
+      if (this.findAdapter(boardId)) {
+        throw new Error('扩展托管的白板不能通过通用接口删除。');
       }
       const dir = await this.resolveBoardDir(boardId);
       await fs.rm(dir, { recursive: true, force: true });
@@ -510,7 +486,7 @@ export class BoardStore {
             ? patch.permissionMode
             : current.permissionMode,
         viewport: patch.viewport ?? current.viewport,
-        widgets: patch.widgets ?? current.widgets,
+        widgets: sanitizePersistedWidgets(patch.widgets ?? current.widgets),
         revision: (current.revision ?? 0) + 1,
         updatedAt: new Date().toISOString(),
       };
@@ -579,25 +555,5 @@ export class BoardStore {
           : [...board.widgets, widget];
       return { ...board, widgets };
     });
-  }
-
-  async saveWidgetHtml(boardId: string, widgetId: string, html: string): Promise<string> {
-    if (!SAFE_WIDGET_ID_RE.test(widgetId)) {
-      throw new Error(`Invalid widgetId: ${widgetId}`);
-    }
-    const dir = await this.resolveBoardDir(boardId);
-    const filePath = path.join(dir, 'widgets', `${widgetId}.html`);
-    await atomicWriteText(filePath, html);
-    return filePath;
-  }
-
-  async readWidgetHtml(boardId: string, widgetId: string): Promise<string | null> {
-    if (!SAFE_WIDGET_ID_RE.test(widgetId)) return null;
-    try {
-      const dir = await this.resolveBoardDir(boardId);
-      return await fs.readFile(path.join(dir, 'widgets', `${widgetId}.html`), 'utf-8');
-    } catch {
-      return null;
-    }
   }
 }

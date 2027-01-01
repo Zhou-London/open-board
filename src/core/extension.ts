@@ -7,15 +7,10 @@ import type {
   WsEvent,
 } from './types.js';
 
-/**
- * Storage adapter registered by a downstream app to map prefixed boardIds
- * (e.g. `vault:<slug>/<nodeId>`) onto domain-owned storage directories.
- */
 export interface BoardStorageAdapter {
   prefix: string;
   resolveBoardDir(boardId: string): Promise<string | null>;
   resolveBoardCwd?(boardId: string): Promise<string | null>;
-  buildWidgetHtmlUrl?(boardId: string, widgetId: string): string;
   normalizeLoadedBoard?(boardId: string, board: BoardState): Promise<BoardState>;
 }
 
@@ -76,7 +71,6 @@ export interface OpenBoardExtensionApi {
   loadBoard(boardId: string): Promise<BoardState>;
   saveBoard(boardId: string, board: BoardState): Promise<BoardState>;
   upsertWidget(boardId: string, widget: Widget, focus?: boolean, highlight?: boolean): Promise<BoardState>;
-  saveWidgetHtml(boardId: string, widgetId: string, html: string): Promise<string>;
   getBoardCwd(boardId: string): Promise<string>;
   getDefaultAgentId(): string;
   runBoardTurn(params: {
@@ -111,9 +105,6 @@ export interface OpenBoardExtensionApi {
   registerRouteHandler(handler: (ctx: ExtensionRouteContext) => Promise<boolean>): void;
 }
 
-/**
- * Lightweight code-level extension hook for downstream apps built on Open Board.
- */
 export interface OpenBoardExtension {
   readonly id: string;
   setup(api: OpenBoardExtensionApi): Promise<void> | void;

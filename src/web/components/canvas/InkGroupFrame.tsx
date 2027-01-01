@@ -11,6 +11,7 @@ import {
   resolveStrokeColor,
   scaleStroke,
 } from "../../lib/media";
+import { useI18n } from "../../lib/i18n";
 import { useTheme } from "../../lib/theme";
 
 interface InkGroupFrameProps {
@@ -51,6 +52,8 @@ export function InkGroupFrame({
   onRemove,
 }: InkGroupFrameProps) {
   const { resolved: theme } = useTheme();
+  const { t } = useI18n();
+  const inkTitle = widget.title || t("ink.defaultTitle");
   const [draftLayout, setDraftLayout] = useState<WidgetLayout | null>(null);
   const dragRef = useRef<{
     kind: "drag" | "resize";
@@ -212,16 +215,16 @@ export function InkGroupFrame({
             className="h-12 shrink-0 px-4 border-b border-separator flex items-center justify-between gap-2 select-none"
           >
             <span className="text-sm font-medium truncate text-foreground">
-              {widget.title || "手绘笔记"}
+              {inkTitle}
             </span>
             <Button
               variant="secondary"
               size="sm"
-              aria-label="退出全屏"
+              aria-label={t("common.exitFullscreen")}
               onPress={onToggleFullscreen}
             >
               <Minimize2 className="size-4" aria-hidden="true" />
-              <span>退出全屏</span>
+              <span>{t("common.exitFullscreen")}</span>
             </Button>
           </div>
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -286,10 +289,9 @@ export function InkGroupFrame({
           : ""
       } ${isHighlighted ? "studio-widget-highlight rounded-2xl" : ""}`}
     >
-      {/* Floating HeroUI Toolbar ONLY when selected */}
       {isSelected ? (
         <div data-ink-controls className="absolute -top-12 right-0 z-20">
-          <Toolbar isAttached aria-label="手绘操作" className="px-2">
+          <Toolbar isAttached aria-label={t("ink.actions")} className="px-2">
             <span
               className="inline-flex items-center justify-center h-8 w-6 text-muted cursor-grab active:cursor-grabbing"
               aria-hidden="true"
@@ -298,7 +300,7 @@ export function InkGroupFrame({
             </span>
 
             <Dropdown>
-              <Button isIconOnly size="sm" variant="ghost" aria-label="手绘更多操作">
+              <Button isIconOnly size="sm" variant="ghost" aria-label={t("ink.moreActions")}>
                 <MoreHorizontal className="size-4" aria-hidden="true" />
               </Button>
               <Dropdown.Popover placement="bottom end" className="min-w-36">
@@ -311,19 +313,19 @@ export function InkGroupFrame({
                     else if (id === "delete") onRemove();
                   }}
                 >
-                  <Dropdown.Item id="fullscreen" textValue="全屏编辑">
-                    <Label>全屏编辑</Label>
+                  <Dropdown.Item id="fullscreen" textValue={t("common.fullscreenEdit")}>
+                    <Label>{t("common.fullscreenEdit")}</Label>
                   </Dropdown.Item>
                   {widget.data.strokes.length > 1 ? (
-                    <Dropdown.Item id="split" textValue="拆分墨迹">
-                      <Label>拆分墨迹</Label>
+                    <Dropdown.Item id="split" textValue={t("ink.split")}>
+                      <Label>{t("ink.split")}</Label>
                     </Dropdown.Item>
                   ) : null}
-                  <Dropdown.Item id="export" textValue="导出图片">
-                    <Label>导出图片</Label>
+                  <Dropdown.Item id="export" textValue={t("common.exportImage")}>
+                    <Label>{t("common.exportImage")}</Label>
                   </Dropdown.Item>
-                  <Dropdown.Item id="delete" textValue="删除" variant="danger">
-                    <Label>删除</Label>
+                  <Dropdown.Item id="delete" textValue={t("common.delete")} variant="danger">
+                    <Label>{t("common.delete")}</Label>
                   </Dropdown.Item>
                 </Dropdown.Menu>
               </Dropdown.Popover>
@@ -332,12 +334,11 @@ export function InkGroupFrame({
         </div>
       ) : null}
 
-      {/* Frameless crisp SVG strokes */}
       <svg
         viewBox={`0 0 ${Math.max(1, widget.layout.w)} ${Math.max(1, widget.layout.h)}`}
         preserveAspectRatio="none"
         className="w-full h-full block overflow-visible pointer-events-none"
-        aria-label={widget.title || "手绘笔记"}
+        aria-label={inkTitle}
       >
         {renderedPaths.map((st) => (
           <path key={st.id} d={st.d} fill={st.fill} fillOpacity={st.opacity} />
@@ -347,7 +348,7 @@ export function InkGroupFrame({
       {isSelected ? (
         <button
           type="button"
-          aria-label={`调整${widget.title || "手绘笔记"}尺寸`}
+          aria-label={t("widget.resize", { title: inkTitle })}
           onPointerDown={handleResizePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}

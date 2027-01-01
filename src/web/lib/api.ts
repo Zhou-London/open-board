@@ -11,8 +11,10 @@ import type {
   OpenBoardSettings,
   OpenSessionBoardRequest,
   PermissionResolveRequest,
+  PromoteWidgetRequest,
   UpdateBoardRequest,
-  WidgetTelemetryRequest,
+  WidgetDefinition,
+  WidgetManifest,
 } from "../../core/types";
 
 export class ApiError extends Error {
@@ -50,7 +52,7 @@ export async function requestJson<T>(url: string, init?: RequestInit): Promise<T
     const message =
       typeof parsed === "object" && parsed !== null && "error" in parsed
         ? String((parsed as { error: unknown }).error)
-        : `请求失败 (${res.status})`;
+        : `HTTP ${res.status}`;
     throw new ApiError(res.status, message, parsed);
   }
 
@@ -75,6 +77,12 @@ export const api = {
 
   getAgents(): Promise<{ agents: AcpAgentProfile[] }> {
     return requestJson<{ agents: AcpAgentProfile[] }>("/api/agents");
+  },
+
+  discoverAgents(): Promise<{ agents: AcpAgentProfile[] }> {
+    return requestJson<{ agents: AcpAgentProfile[] }>("/api/agents/discover", {
+      method: "POST",
+    });
   },
 
   getAgentSessions(agentId: string): Promise<AgentSessionsResponse> {
@@ -141,16 +149,6 @@ export const api = {
     );
   },
 
-  postBoardTelemetry(boardId: string, body: WidgetTelemetryRequest): Promise<{ ok: boolean }> {
-    return requestJson<{ ok: boolean }>(
-      `/api/boards/${encodeURIComponent(boardId)}/telemetry`,
-      {
-        method: "POST",
-        body: JSON.stringify(body),
-      },
-    );
-  },
-
   listBoardFiles(boardId: string, dir = ""): Promise<FileListResponse> {
     const qs = dir ? `?dir=${encodeURIComponent(dir)}` : "";
     return requestJson<FileListResponse>(
@@ -170,6 +168,63 @@ export const api = {
     return requestJson<FileReadResponse>(
       `/api/boards/${encodeURIComponent(boardId)}/files?${params.toString()}`,
     );
+  },
+
+  getBoardWidgets(boardId: string): Promise<{ widgets: WidgetManifest[] }> {
+    return requestJson<{ widgets: WidgetManifest[] }>(
+      `/api/boards/${encodeURIComponent(boardId)}/widgets`,
+    );
+  },
+
+  getBoardWidgetDefinition(boardId: string, type: string): Promise<{ widget: WidgetDefinition }> {
+    return requestJson<{ widget: WidgetDefinition }>(
+      `/api/boards/${encodeURIComponent(boardId)}/widgets/${encodeURIComponent(type)}/definition`,
+    );
+  },
+
+  promoteBoardWidget(
+    boardId: string,
+    type: string,
+    body: PromoteWidgetRequest,
+  ): Promise<{ ok: boolean; widget: WidgetManifest }> {
+    return requestJson<{ ok: boolean; widget: WidgetManifest }>(
+      `/api/boards/${encodeURIComponent(boardId)}/widgets/${encodeURIComponent(type)}/promote`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    );
+  },
+
+  deleteBoardWidgetDefinition(
+    boardId: string,
+    type: string,
+  ): Promise<{ ok: boolean; type: string }> {
+    return requestJson<{ ok: boolean; type: string }>(
+      `/api/boards/${encodeURIComponent(boardId)}/widgets/${encodeURIComponent(type)}/definition`,
+      { method: "DELETE" },
+    );
+  },
+
+  getLibraryWidgets(): Promise<{ widgets: WidgetManifest[] }> {
+    return requestJson<{ widgets: WidgetManifest[] }>("/api/widgets/library");
+  },
+
+  getLibraryWidgetDefinition(type: string): Promise<{ widget: WidgetDefinition }> {
+    return requestJson<{ widget: WidgetDefinition }>(
+      `/api/widgets/library/${encodeURIComponent(type)}`,
+    );
+  },
+
+  deleteLibraryWidget(type: string): Promise<{ ok: boolean; type: string }> {
+    return requestJson<{ ok: boolean; type: string }>(
+      `/api/widgets/library/${encodeURIComponent(type)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  getWidgetBundleUrl(boardId: string, type: string, version: number): string {
+    return `/api/boards/${encodeURIComponent(boardId)}/widgets/${encodeURIComponent(type)}/bundle.mjs?v=${version}`;
   },
 
   resolvePermission(

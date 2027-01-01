@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type {
   AcpAgentCapabilities,
   AcpAgentProfile,
+  AgentPlanEntry,
   ChatMessage,
   PermissionMode,
   PermissionOption,
@@ -36,12 +37,17 @@ export interface AcpConfigOption {
 
 export interface AcpTurnHandlers {
   onChunk?: (delta: string, fullText: string) => void;
+  onThoughtChunk?: (delta: string, fullThought: string) => void;
+  onPlanUpdate?: (entries: AgentPlanEntry[]) => void;
   onToolEvent?: (tool: ToolEventSummary) => void;
 }
 
 export interface AcpPromptResult {
   stopReason: string;
   text: string;
+  thought: string;
+  plan: AgentPlanEntry[];
+  durationMs: number;
 }
 
 export interface AcpListedSession {
@@ -115,19 +121,42 @@ const EXEC_TOOL_NAMES = new Set([
   'remove_file',
 ]);
 const CORE_MCP_TOOL_NAMES = new Set([
+  'board_list_widgets',
+  'board_call_widget',
+  'board_define_widget',
   'board_get_state',
-  'board_upsert_card',
-  'board_render_web_widget',
-  'board_open_file',
   'board_focus_widget',
   'board_remove_widget',
-  'studio_upsert_knowledge_card',
-  'studio_render_interactive_widget',
-  'studio_get_board_state',
-  'studio_open_sketch_pad',
 ]);
 const CATASTROPHIC_CMD_RE =
   /(?:^|\s|;|&|\|)(?:rm\s+-[^\s]*r[^\s]*f[^\s]*\s+\/(?:\s|$|\*)|mkfs(?:\.[a-z0-9]+)?\s|dd\s+if=.*of=\/dev\/|shutdown\s|reboot\b|:\(\)\s*\{)/i;
+
+const TOOL_LABELS: Record<string, string> = {
+  board_list_widgets: '查询可用组件',
+  board_call_widget: '渲染白板组件',
+  board_define_widget: '编写自定义组件',
+  board_get_state: '读取白板状态',
+  board_focus_widget: '聚焦白板组件',
+  board_remove_widget: '删除白板组件',
+  read_file: '读取文件',
+  view_file: '查看文件',
+  read: '读取文件',
+  edit_file: '编辑文件',
+  write_file: '写入文件',
+  apply_patch: '修改代码',
+  edit: '编辑文件',
+  write: '写入文件',
+  list_dir: '浏览目录',
+  find_by_name: '查找文件',
+  glob: '查找文件',
+  grep_search: '检索代码',
+  grep: '检索代码',
+  run_command: '执行命令',
+  bash: '执行命令',
+  shell: '执行命令',
+  terminal: '执行命令',
+  search_web: '联网搜索',
+};
 
 function extractString(obj: Record<string, unknown>, keys: string[]): string | undefined {
   for (const key of keys) {
@@ -146,37 +175,24 @@ function resolveCandidatePath(cwd: string, rawPath: string): string {
   return path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(cwd, rawPath);
 }
 
+function stripMcpPrefix(rawName: string): string {
+  return rawName.replace(/^mcp__open-board__/i, '').replace(/^open-board:/i, '');
+}
+
 function friendlyToolLabel(rawName: string): string {
-  const clean = rawName
-    .replace(/^mcp__(?:open-board|studio)__/i, '')
-    .replace(/^(?:open-board|studio):/i, '');
-  const map: Record<string, string> = {
-    board_upsert_card: '更新白板卡片',
-    board_render_web_widget: '生成交互实验组件',
-    board_open_file: '贴出代码预览卡',
-    board_get_state: '读取白板状态',
-    board_focus_widget: '聚焦白板组件',
-    board_remove_widget: '移除白板组件',
-    vault_push_quiz: '发布测试题卡',
-    vault_propose_archive: '生成归档笔记草稿',
-    studio_upsert_knowledge_card: '更新白板卡片',
-    studio_render_interactive_widget: '生成交互实验组件',
-    studio_push_quiz: '发布测试题卡',
-    studio_propose_archive: '生成归档笔记草稿',
-    studio_get_board_state: '读取白板状态',
-    read_file: '读取文件',
-    grep_search: '检索代码',
-    run_command: '执行命令',
-  };
-  return map[clean] ?? clean;
+  const clean = stripMcpPrefix(rawName);
+  return TOOL_LABELS[clean] ?? clean;
+}
+
+function truncateLine(text: string, maxLen: number): string {
+  const single = text.replace(/\s+/g, ' ').trim();
+  return single.length > maxLen ? `${single.slice(0, maxLen - 1)}…` : single;
 }
 
 function extractTextFromChunkContent(content: unknown): string {
   if (!content) return '';
   if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content.map(extractTextFromChunkContent).join('');
-  }
+  if (Array.isArray(content)) return content.map(extractTextFromChunkContent).join('');
   if (typeof content === 'object') {
     const rec = content as Record<string, unknown>;
     if (typeof rec.text === 'string') return rec.text;
@@ -185,9 +201,70 @@ function extractTextFromChunkContent(content: unknown): string {
   return '';
 }
 
-/**
- * Pure, testable permission evaluator supporting `auto` and `ask` modes plus plugin hooks.
- */
+function extractToolDetail(update: Record<string, unknown>, rawName: string): string | undefined {
+  const rawInput = (update.rawInput ?? update.input ?? {}) as Record<string, unknown>;
+  const locations = Array.isArray(update.locations)
+    ? (update.locations as Array<{ path?: string }>)
+    : [];
+  const locPath = locations.find((l) => typeof l?.path === 'string' && l.path.trim())?.path?.trim();
+
+  const command = extractString(rawInput, ['CommandLine', 'command', 'cmd', 'script']);
+  if (command) return truncateLine(command, 72);
+
+  const filePath =
+    extractString(rawInput, ['relPath', 'Path', 'path', 'file_path', 'TargetFile', 'filePath']) ??
+    locPath;
+  if (filePath) return truncateLine(filePath, 72);
+
+  const widgetType = extractString(rawInput, ['type']);
+  const widgetTitle = extractString(rawInput, ['title', 'name']);
+  if (widgetType && widgetTitle) return truncateLine(`${widgetType} · ${widgetTitle}`, 72);
+  if (widgetType) return truncateLine(widgetType, 72);
+
+  const query = extractString(rawInput, ['query', 'pattern', 'Query', 'Pattern', 'widgetId']);
+  if (query) return truncateLine(query, 72);
+
+  const title = typeof update.title === 'string' ? update.title.trim() : '';
+  if (title && title !== rawName && title !== friendlyToolLabel(rawName)) {
+    return truncateLine(title, 72);
+  }
+  return undefined;
+}
+
+function extractToolOutput(update: Record<string, unknown>): string | undefined {
+  const fromContent = extractTextFromChunkContent(update.content);
+  if (fromContent.trim()) return truncateLine(fromContent, 200);
+  if (typeof update.rawOutput === 'string' && update.rawOutput.trim()) {
+    return truncateLine(update.rawOutput, 200);
+  }
+  if (update.rawOutput && typeof update.rawOutput === 'object') {
+    const rec = update.rawOutput as Record<string, unknown>;
+    const msg = extractString(rec, ['error', 'message', 'output', 'stdout', 'stderr']);
+    if (msg) return truncateLine(msg, 200);
+  }
+  return undefined;
+}
+
+function normalizePlanEntries(raw: unknown): AgentPlanEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const entries: AgentPlanEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const content = extractString(rec, ['content', 'title', 'text', 'step']);
+    if (!content) continue;
+    const rawStatus = String(rec.status ?? 'pending').toLowerCase();
+    const status: AgentPlanEntry['status'] =
+      rawStatus === 'completed' || rawStatus === 'done'
+        ? 'completed'
+        : rawStatus === 'in_progress' || rawStatus === 'running'
+          ? 'in_progress'
+          : 'pending';
+    entries.push({ content: truncateLine(content, 120), status });
+  }
+  return entries;
+}
+
 export function evaluateBoardPermission(
   params: RawPermissionParams,
   ctx: PermissionEvaluationContext,
@@ -236,12 +313,10 @@ export function evaluateBoardPermission(
     targetPath: resolvedPath,
   };
 
-  // Safety guard even in auto mode: catastrophic system destruction always asks
   if (command && CATASTROPHIC_CMD_RE.test(command)) {
     return { ...baseInfo, action: 'ask', reason: 'catastrophic_command_guard' };
   }
 
-  // Auto mode approves regular tool calls seamlessly
   if (ctx.permissionMode === 'auto') {
     return { ...baseInfo, action: 'allow', reason: 'auto_permission_mode' };
   }
@@ -258,12 +333,9 @@ export function evaluateBoardPermission(
     WRITE_TOOL_NAMES.has(lowerTool) ||
     WRITE_TOOL_NAMES.has(explicitToolName);
 
-  // 1) Open Board core MCP tools
   const isCoreMcp =
     serverName === 'open-board' ||
-    serverName === 'studio' ||
     explicitToolName.startsWith('mcp__open-board__') ||
-    explicitToolName.startsWith('mcp__studio__') ||
     CORE_MCP_TOOL_NAMES.has(explicitToolName) ||
     (!explicitToolName &&
       !resolvedPath &&
@@ -274,7 +346,6 @@ export function evaluateBoardPermission(
     return { ...baseInfo, action: 'allow', reason: 'open_board_mcp_tool' };
   }
 
-  // 2) Plugin permission hooks (e.g. vault-study safe vaultctl / notes writes / vault_* MCP tools)
   if (ctx.pluginHooks && ctx.pluginHooks.length > 0) {
     const hookInput: PermissionHookInput = {
       boardId: ctx.boardId,
@@ -295,12 +366,9 @@ export function evaluateBoardPermission(
     }
   }
 
-  // 3) Read-only tools strictly inside session cwd (excluding .git)
   if (!isExecOrDelete && !isWriteOrEdit && (kind === 'read' || READ_TOOL_NAMES.has(lowerTool))) {
     const gitDir = path.join(path.resolve(ctx.cwd), '.git');
-    if (!resolvedPath) {
-      return { ...baseInfo, action: 'allow', reason: 'read_tool' };
-    }
+    if (!resolvedPath) return { ...baseInfo, action: 'allow', reason: 'read_tool' };
     if (isPathInsideDir(ctx.cwd, resolvedPath) && !isPathInsideDir(gitDir, resolvedPath)) {
       return { ...baseInfo, action: 'allow', reason: 'read_inside_cwd' };
     }
@@ -327,7 +395,11 @@ interface PendingPermission {
 interface ActiveTurnState {
   turnId: string;
   sessionId: string;
+  startedMs: number;
   text: string;
+  thought: string;
+  plan: AgentPlanEntry[];
+  tools: Map<string, ToolEventSummary & { startedMs: number }>;
   handlers: AcpTurnHandlers;
   silent: boolean;
 }
@@ -376,7 +448,7 @@ function parseCapabilities(raw: Record<string, unknown> | undefined): AcpAgentCa
 }
 
 export class AcpClientConnection {
-  readonly profile: AcpAgentProfile;
+  profile: AcpAgentProfile;
   private readonly getMcpUrl: () => string;
   private readonly getPermissionHooks: () => Array<
     (input: PermissionHookInput) => PermissionHookResult | null
@@ -411,7 +483,10 @@ export class AcpClientConnection {
   private readonly replayCollectors = new Map<string, SessionReplayCollector>();
   private readonly sessionBindings = new Map<string, SessionMetaBinding>();
   private readonly sessionConfigs = new Map<string, AcpConfigOption[]>();
-  private readonly sessionModes = new Map<string, { currentModeId?: string; availableModes?: Array<{ id: string; name?: string }> }>();
+  private readonly sessionModes = new Map<
+    string,
+    { currentModeId?: string; availableModes?: Array<{ id: string; name?: string }> }
+  >();
   private readonly loadedSessions = new Set<string>();
   private readonly busyRooms = new Set<string>();
 
@@ -421,6 +496,10 @@ export class AcpClientConnection {
     this.getPermissionHooks = options.getPermissionHooks;
     this.onPermissionRequest = options.onPermissionRequest;
     this.onPermissionResolved = options.onPermissionResolved;
+  }
+
+  updateProfile(next: AcpAgentProfile): void {
+    this.profile = next;
   }
 
   isConnected(): boolean {
@@ -447,9 +526,7 @@ export class AcpClientConnection {
 
   updateSessionPermissionMode(sessionId: string, mode: PermissionMode): void {
     const existing = this.sessionBindings.get(sessionId);
-    if (existing) {
-      existing.permissionMode = mode;
-    }
+    if (existing) existing.permissionMode = mode;
     if (this.isConnected() && this.loadedSessions.has(sessionId)) {
       void this.trySyncNativeMode(sessionId, mode);
     }
@@ -502,14 +579,14 @@ export class AcpClientConnection {
     });
 
     const onTermination = (reason: string) => {
-      if (this.child === child) {
-        this.child = null;
-      }
+      if (this.child === child) this.child = null;
       this.loadedSessions.clear();
       this.lastError = reason;
       for (const [id, pending] of this.pendingRpcs.entries()) {
         clearTimeout(pending.timer);
-        pending.reject(new Error(`ACP process terminated (${reason}) while waiting for ${pending.method}`));
+        pending.reject(
+          new Error(`ACP process terminated (${reason}) while waiting for ${pending.method}`),
+        );
         this.pendingRpcs.delete(id);
       }
       for (const [reqId, perm] of this.pendingPermissions.entries()) {
@@ -528,7 +605,7 @@ export class AcpClientConnection {
       {
         protocolVersion: 1,
         clientCapabilities: {},
-        clientInfo: { name: 'open-board', version: '0.1.0' },
+        clientInfo: { name: 'open-board', version: '0.3.0' },
       },
       20_000,
     )) as {
@@ -561,7 +638,6 @@ export class AcpClientConnection {
     const hasId = msg.id !== undefined && msg.id !== null;
     const hasMethod = typeof msg.method === 'string';
 
-    // Response to our outgoing request
     if (hasId && !hasMethod) {
       const id = Number(msg.id);
       const pending = this.pendingRpcs.get(id);
@@ -579,7 +655,6 @@ export class AcpClientConnection {
       return;
     }
 
-    // Incoming request from agent (e.g. session/request_permission)
     if (hasId && hasMethod) {
       const method = String(msg.method);
       const rpcId = msg.id as number | string;
@@ -596,12 +671,8 @@ export class AcpClientConnection {
       return;
     }
 
-    // Notification
-    if (hasMethod) {
-      const method = String(msg.method);
-      if (method === 'session/update') {
-        this.handleSessionUpdate((msg.params ?? {}) as Record<string, unknown>);
-      }
+    if (hasMethod && String(msg.method) === 'session/update') {
+      this.handleSessionUpdate((msg.params ?? {}) as Record<string, unknown>);
     }
   }
 
@@ -610,7 +681,6 @@ export class AcpClientConnection {
     const update = (params.update ?? params) as Record<string, unknown>;
     const kind = String(update.sessionUpdate ?? update.type ?? '');
 
-    // Replay collector during session/load
     const collector = this.replayCollectors.get(sessionId);
     if (collector) {
       if (kind === 'user_message_chunk' || kind === 'agent_message_chunk') {
@@ -633,7 +703,6 @@ export class AcpClientConnection {
       return;
     }
 
-    // Active streaming turn
     const turn = this.activeTurns.get(sessionId);
     if (!turn) return;
 
@@ -646,23 +715,65 @@ export class AcpClientConnection {
       return;
     }
 
+    if (kind === 'agent_thought_chunk') {
+      const delta = extractTextFromChunkContent(update.content ?? update.text ?? update.delta);
+      if (delta) {
+        turn.thought += delta;
+        turn.handlers.onThoughtChunk?.(delta, turn.thought);
+      }
+      return;
+    }
+
+    if (kind === 'plan') {
+      const entries = normalizePlanEntries(update.entries);
+      turn.plan = entries;
+      turn.handlers.onPlanUpdate?.(entries);
+      return;
+    }
+
     if (kind === 'tool_call' || kind === 'tool_call_update') {
       const id = String(update.toolCallId ?? update.id ?? `tool_${Date.now()}`);
-      const rawName = String(update.title ?? update.name ?? update.kind ?? '工具调用');
-      const rawStatus = String(update.status ?? 'in_progress').toLowerCase();
+      const prev = turn.tools.get(id);
+      const rawName = String(update.name ?? update.title ?? prev?.name ?? update.kind ?? '工具调用');
+      const rawStatus = String(
+        update.status ?? (kind === 'tool_call' ? 'in_progress' : prev?.status ?? 'in_progress'),
+      ).toLowerCase();
       const status: ToolEventSummary['status'] =
         rawStatus === 'completed' || rawStatus === 'done' || rawStatus === 'succeeded'
           ? 'completed'
           : rawStatus === 'failed' || rawStatus === 'error' || rawStatus === 'cancelled'
             ? 'failed'
             : 'running';
-      turn.handlers.onToolEvent?.({
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const startedMs = prev?.startedMs ?? nowMs;
+      const startedAt = prev?.startedAt ?? nowIso;
+      const toolKind =
+        (typeof update.kind === 'string' && update.kind.trim()) || prev?.kind || undefined;
+      const detail = extractToolDetail(update, rawName) ?? prev?.detail;
+      const output = extractToolOutput(update) ?? prev?.output;
+      const durationMs = status === 'running' ? undefined : Math.max(0, nowMs - startedMs);
+
+      const entry: ToolEventSummary & { startedMs: number } = {
         id,
-        name: rawName,
+        name: prev?.name && kind === 'tool_call_update' && !update.name ? prev.name : rawName,
+        kind: toolKind,
         status,
-        label: friendlyToolLabel(rawName),
-        updatedAt: new Date().toISOString(),
-      });
+        label: friendlyToolLabel(
+          prev?.name && kind === 'tool_call_update' && !update.name ? prev.name : rawName,
+        ),
+        detail,
+        output,
+        startedAt,
+        updatedAt: nowIso,
+        durationMs,
+        startedMs,
+      };
+      turn.tools.set(id, entry);
+
+      const { startedMs: _ignored, ...summary } = entry;
+      turn.handlers.onToolEvent?.(summary);
     }
   }
 
@@ -799,11 +910,6 @@ export class AcpClientConnection {
     });
   }
 
-  /**
-   * Builds ACP `mcpServers` array:
-   * - If the agent advertises `mcpCapabilities.http: true`, passes Streamable HTTP directly.
-   * - Otherwise passes our local `mcp-stdio-bridge.js` stdio adapter pointing at `/mcp`!
-   */
   private buildMcpServers(): Array<Record<string, unknown>> {
     const url = this.getMcpUrl();
     if (this.capabilities.httpMcp) {
@@ -837,7 +943,10 @@ export class AcpClientConnection {
         .filter((s) => typeof s?.sessionId === 'string' && s.sessionId.trim())
         .map((s) => ({
           sessionId: String(s.sessionId),
-          cwd: typeof s.cwd === 'string' && s.cwd.trim() ? s.cwd.trim() : this.profile.defaultCwd || process.cwd(),
+          cwd:
+            typeof s.cwd === 'string' && s.cwd.trim()
+              ? s.cwd.trim()
+              : this.profile.defaultCwd || process.cwd(),
           title: typeof s.title === 'string' && s.title.trim() ? s.title.trim() : '未命名会话',
           updatedAt:
             typeof s.updatedAt === 'string' && s.updatedAt.trim()
@@ -856,32 +965,28 @@ export class AcpClientConnection {
       modes?: { currentModeId?: string; availableModes?: Array<{ id: string; name?: string }> };
     },
   ): void {
-    if (Array.isArray(res?.configOptions)) {
-      this.sessionConfigs.set(sessionId, res.configOptions);
-    }
-    if (res?.modes) {
-      this.sessionModes.set(sessionId, res.modes);
-    }
+    if (Array.isArray(res?.configOptions)) this.sessionConfigs.set(sessionId, res.configOptions);
+    if (res?.modes) this.sessionModes.set(sessionId, res.modes);
   }
 
   private async trySyncNativeMode(sessionId: string, mode: PermissionMode): Promise<void> {
     const modeInfo = this.sessionModes.get(sessionId);
     const available = modeInfo?.availableModes ?? [];
-    if (available.length > 0) {
-      const target = available.find((m) => {
-        const s = `${m.id} ${m.name ?? ''}`.toLowerCase();
-        if (mode === 'auto') {
-          return s.includes('auto') || s.includes('bypass') || s.includes('accept') || s.includes('yolo');
-        }
-        return s.includes('ask') || s.includes('default') || s.includes('plan') || s.includes('manual');
-      });
-      if (target && target.id !== modeInfo?.currentModeId) {
-        try {
-          await this.sendRequest('session/set_mode', { sessionId, modeId: target.id }, 8_000);
-          this.sessionModes.set(sessionId, { ...modeInfo, currentModeId: target.id });
-        } catch {
-          // Non-fatal: our permission evaluator enforces mode regardless
-        }
+    if (available.length === 0) return;
+
+    const target = available.find((m) => {
+      const s = `${m.id} ${m.name ?? ''}`.toLowerCase();
+      if (mode === 'auto') {
+        return s.includes('auto') || s.includes('bypass') || s.includes('accept') || s.includes('yolo');
+      }
+      return s.includes('ask') || s.includes('default') || s.includes('plan') || s.includes('manual');
+    });
+    if (target && target.id !== modeInfo?.currentModeId) {
+      try {
+        await this.sendRequest('session/set_mode', { sessionId, modeId: target.id }, 8_000);
+        this.sessionModes.set(sessionId, { ...modeInfo, currentModeId: target.id });
+      } catch {
+        // Non-fatal: permission evaluator enforces mode independently
       }
     }
   }
@@ -914,24 +1019,17 @@ export class AcpClientConnection {
     }
     this.loadedSessions.add(res.sessionId);
     this.recordSessionMetadata(res.sessionId, res);
-    if (params.permissionMode) {
-      await this.trySyncNativeMode(res.sessionId, params.permissionMode);
-    }
+    if (params.permissionMode) await this.trySyncNativeMode(res.sessionId, params.permissionMode);
     return res.sessionId;
   }
 
-  /**
-   * Loads an existing session via ACP `session/load` and collects any replayed chat history.
-   */
   async loadSessionWithHistory(params: {
     sessionId: string;
     cwd: string;
     permissionMode?: PermissionMode;
   }): Promise<ChatMessage[]> {
     await this.ensureStarted();
-    if (!this.capabilities.loadSession) {
-      return [];
-    }
+    if (!this.capabilities.loadSession) return [];
 
     const collector: SessionReplayCollector = {
       messages: [],
@@ -954,11 +1052,9 @@ export class AcpClientConnection {
       };
       this.loadedSessions.add(params.sessionId);
       this.recordSessionMetadata(params.sessionId, res);
-      if (params.permissionMode) {
-        await this.trySyncNativeMode(params.sessionId, params.permissionMode);
-      }
+      if (params.permissionMode) await this.trySyncNativeMode(params.sessionId, params.permissionMode);
     } catch {
-      // Fallback: leave history empty and let ensureSession resume/new on next turn
+      // Leave history empty; ensureSession will resume/new on next turn
     } finally {
       this.replayCollectors.delete(params.sessionId);
     }
@@ -1013,11 +1109,9 @@ export class AcpClientConnection {
       if (this.capabilities.loadSession) {
         try {
           await this.loadSessionWithHistory({ sessionId: existingSessionId, cwd, permissionMode });
-          if (this.loadedSessions.has(existingSessionId)) {
-            return existingSessionId;
-          }
+          if (this.loadedSessions.has(existingSessionId)) return existingSessionId;
         } catch {
-          // Fallback to creating fresh session
+          // Fall through to createSession
         }
       }
     }
@@ -1046,7 +1140,7 @@ export class AcpClientConnection {
           );
           restoreList.push({ configId: 'model', value: modelOpt.currentValue });
         } catch {
-          // non-fatal
+          // Non-fatal
         }
       }
     }
@@ -1068,7 +1162,7 @@ export class AcpClientConnection {
           );
           restoreList.push({ configId: effortOpt.id, value: effortOpt.currentValue });
         } catch {
-          // non-fatal
+          // Non-fatal
         }
       }
     }
@@ -1088,7 +1182,7 @@ export class AcpClientConnection {
           8_000,
         );
       } catch {
-        // non-fatal
+        // Non-fatal
       }
     }
   }
@@ -1109,7 +1203,11 @@ export class AcpClientConnection {
     const turnState: ActiveTurnState = {
       turnId,
       sessionId,
+      startedMs: Date.now(),
       text: '',
+      thought: '',
+      plan: [],
+      tools: new Map(),
       handlers: handlers ?? {},
       silent: Boolean(silent),
     };
@@ -1117,11 +1215,8 @@ export class AcpClientConnection {
 
     let restoreList: Array<{ configId: string; value: string }> = [];
     try {
-      if (fastLowEffort) {
-        restoreList = await this.switchToFastModel(sessionId);
-      }
+      if (fastLowEffort) restoreList = await this.switchToFastModel(sessionId);
 
-      // Filter unsupported media blocks cleanly for agents without image/audio support
       const safeBlocks = blocks.filter((b) => {
         if (b.type === 'image' && !this.capabilities.imagePrompt) return false;
         if (b.type === 'audio' && !this.capabilities.audioPrompt) return false;
@@ -1139,13 +1234,14 @@ export class AcpClientConnection {
       return {
         stopReason: res?.stopReason ?? 'end_turn',
         text: turnState.text,
+        thought: turnState.thought,
+        plan: turnState.plan,
+        durationMs: Math.max(0, Date.now() - turnState.startedMs),
       };
     } finally {
       this.activeTurns.delete(sessionId);
       this.busyRooms.delete(roomKey);
-      if (restoreList.length > 0) {
-        await this.restoreModelConfigs(sessionId, restoreList);
-      }
+      if (restoreList.length > 0) await this.restoreModelConfigs(sessionId, restoreList);
     }
   }
 
@@ -1158,16 +1254,14 @@ export class AcpClientConnection {
         params: { sessionId },
       });
     } catch {
-      // ignore cancel errors
+      // Ignore cancel write errors
     }
   }
 
   async close(): Promise<void> {
     const child = this.child;
     this.child = null;
-    if (child && !child.killed) {
-      child.kill('SIGTERM');
-    }
+    if (child && !child.killed) child.kill('SIGTERM');
   }
 }
 
@@ -1214,8 +1308,28 @@ export class AcpRuntime {
     );
   }
 
+  refreshProfiles(profiles: AcpAgentProfile[]): AcpAgentProfile[] {
+    const nextIds = new Set(profiles.map((p) => p.id));
+    for (const [id, conn] of this.connections.entries()) {
+      if (!nextIds.has(id) && !conn.isConnected()) {
+        this.connections.delete(id);
+      }
+    }
+    for (const profile of profiles) {
+      const existing = this.connections.get(profile.id);
+      if (existing) {
+        if (!existing.isConnected()) existing.updateProfile(profile);
+      } else {
+        this.registerProfile(profile);
+      }
+    }
+    return this.listProfiles();
+  }
+
   listProfiles(): AcpAgentProfile[] {
-    return Array.from(this.connections.values()).map((c) => c.getSnapshot());
+    return Array.from(this.connections.values())
+      .map((c) => c.getSnapshot())
+      .sort((a, b) => Number(b.installed) - Number(a.installed));
   }
 
   getDefaultAgentId(preferred?: string | null): string {
@@ -1231,9 +1345,7 @@ export class AcpRuntime {
 
   getConnection(agentId: string): AcpClientConnection {
     const conn = this.connections.get(agentId);
-    if (!conn) {
-      throw new Error(`未找到 ACP 客户端：${agentId}`);
-    }
+    if (!conn) throw new Error(`未找到 ACP 客户端：${agentId}`);
     return conn;
   }
 

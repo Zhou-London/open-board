@@ -39,6 +39,15 @@
               ? rawFamily
               : "noto-sans";
           document.documentElement.setAttribute("data-font-family", fontFamily);
+
+          var rawLocale = localStorage.getItem("open-board-locale");
+          var resolvedLocale =
+            rawLocale === "zh" || rawLocale === "en"
+              ? rawLocale
+              : navigator.language && navigator.language.toLowerCase().indexOf("zh") === 0
+                ? "zh"
+                : "en";
+          document.documentElement.lang = resolvedLocale === "zh" ? "zh-CN" : "en";
         } catch (e) {}
       })();
     </script>

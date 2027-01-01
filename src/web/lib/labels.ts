@@ -1,64 +1,87 @@
-import type { ObserveState, PermissionMode, WidgetType } from "../../core/types";
+import type { ObserveState, PermissionMode, WidgetManifest, WidgetType } from "../../core/types";
+import { formatMessage, type ResolvedLocale } from "./i18n";
 
-export function getObserveStateLabel(state: ObserveState | undefined): string {
+export function getObserveStateLabel(
+  state: ObserveState | undefined,
+  locale: ResolvedLocale = "zh",
+): string {
   switch (state) {
     case "watching":
-      return "看图中";
+      return formatMessage(locale, "observe.watching");
     case "seen":
-      return "已看";
+      return formatMessage(locale, "observe.seen");
     case "annotated":
-      return "已批注";
+      return formatMessage(locale, "observe.annotated");
     default:
       return "";
   }
 }
 
-export function getWidgetTypeLabel(type: WidgetType): string {
+export function getWidgetTypeLabel(
+  type: WidgetType,
+  locale: ResolvedLocale = "zh",
+  manifests?: Map<string, WidgetManifest>,
+): string {
   switch (type) {
     case "ai-chat":
-      return "AI 对话";
-    case "sketch":
-      return "手绘板";
+      return formatMessage(locale, "widget.aiChat");
     case "ink-group":
-      return "手绘笔记";
+      return formatMessage(locale, "widget.inkGroup");
     case "card":
-    case "knowledge-card":
-      return "卡片";
-    case "interactive-web":
-      return "交互实验";
+      return formatMessage(locale, "widget.card");
     case "file-preview":
-      return "代码预览";
-    case "quiz":
-      return "测试";
-    case "note":
-      return "笔记";
+      return formatMessage(locale, "widget.filePreview");
     default:
-      return String(type);
+      return manifests?.get(type)?.name ?? String(type);
   }
 }
 
-export function getPermissionModeLabel(mode: PermissionMode | undefined): string {
-  return mode === "ask" ? "逐项审批" : "自动放行";
+export function getPermissionModeLabel(
+  mode: PermissionMode | undefined,
+  locale: ResolvedLocale = "zh",
+): string {
+  return formatMessage(locale, mode === "ask" ? "settings.permissionAsk" : "settings.permissionAuto");
 }
 
-export function formatShortDate(dateStr: string | null | undefined): string {
+export function formatDurationMs(ms: number | undefined): string {
+  if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const sec = ms / 1000;
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const min = Math.floor(sec / 60);
+  const rem = Math.round(sec % 60);
+  return `${min}m ${rem}s`;
+}
+
+export function formatShortDate(
+  dateStr: string | null | undefined,
+  locale: ResolvedLocale = "zh",
+): string {
   if (!dateStr) return "";
   const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (match) return `${Number(match[2])}月${Number(match[3])}日`;
+  if (match) {
+    return formatMessage(locale, "time.shortDate", {
+      month: Number(match[2]),
+      day: Number(match[3]),
+    });
+  }
   return dateStr;
 }
 
-export function formatRelativeTime(isoStr: string | null | undefined): string {
+export function formatRelativeTime(
+  isoStr: string | null | undefined,
+  locale: ResolvedLocale = "zh",
+): string {
   if (!isoStr) return "";
   const ts = Date.parse(isoStr);
-  if (!Number.isFinite(ts)) return formatShortDate(isoStr);
+  if (!Number.isFinite(ts)) return formatShortDate(isoStr, locale);
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return "刚刚";
+  if (diffSec < 60) return formatMessage(locale, "time.justNow");
   const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin} 分钟前`;
+  if (diffMin < 60) return formatMessage(locale, "time.minutesAgo", { count: diffMin });
   const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr} 小时前`;
+  if (diffHr < 24) return formatMessage(locale, "time.hoursAgo", { count: diffHr });
   const diffDay = Math.floor(diffHr / 24);
-  if (diffDay < 14) return `${diffDay} 天前`;
-  return formatShortDate(isoStr);
+  if (diffDay < 14) return formatMessage(locale, "time.daysAgo", { count: diffDay });
+  return formatShortDate(isoStr, locale);
 }

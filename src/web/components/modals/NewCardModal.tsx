@@ -10,6 +10,7 @@ import {
   TextField,
 } from "@heroui/react";
 import type { CardVariant } from "../../../core/types";
+import { useI18n } from "../../lib/i18n";
 
 interface NewCardModalProps {
   isOpen: boolean;
@@ -18,6 +19,7 @@ interface NewCardModalProps {
 }
 
 export function NewCardModal({ isOpen, onClose, onCreate }: NewCardModalProps) {
+  const { t } = useI18n();
   const [title, setTitle] = useState("");
   const [markdown, setMarkdown] = useState("");
   const [variant, setVariant] = useState<CardVariant>("note");
@@ -33,11 +35,15 @@ export function NewCardModal({ isOpen, onClose, onCreate }: NewCardModalProps) {
 
   const handleSubmit = () => {
     if (!markdown.trim()) {
-      setError("请填写卡片内容。");
+      setError(t("newCard.contentRequired"));
       return;
     }
     onCreate({
-      title: title.trim() || (variant === "annotation" ? "批注便签" : "白板笔记"),
+      title:
+        title.trim() ||
+        (variant === "annotation"
+          ? t("newCard.defaultAnnotationTitle")
+          : t("newCard.defaultNoteTitle")),
       markdown: markdown.trim(),
       variant,
     });
@@ -56,13 +62,13 @@ export function NewCardModal({ isOpen, onClose, onCreate }: NewCardModalProps) {
         <Modal.Dialog>
           <Modal.CloseTrigger />
           <Modal.Header>
-            <Modal.Heading className="text-2xl font-semibold">新建白板卡片</Modal.Heading>
+            <Modal.Heading className="text-2xl font-semibold">{t("newCard.title")}</Modal.Heading>
           </Modal.Header>
 
           <Modal.Body className="flex flex-col gap-5 pt-2">
             <div className="flex flex-col gap-2">
               <Label id="new-card-variant-label" className="text-sm font-medium text-foreground">
-                卡片样式
+                {t("newCard.variantLabel")}
               </Label>
               <Tabs
                 selectedKey={variant}
@@ -74,11 +80,11 @@ export function NewCardModal({ isOpen, onClose, onCreate }: NewCardModalProps) {
                 <Tabs.ListContainer>
                   <Tabs.List aria-labelledby="new-card-variant-label">
                     <Tabs.Tab id="note">
-                      常规卡片
+                      {t("newCard.variantNote")}
                       <Tabs.Indicator />
                     </Tabs.Tab>
                     <Tabs.Tab id="annotation">
-                      重点批注
+                      {t("newCard.variantAnnotation")}
                       <Tabs.Indicator />
                     </Tabs.Tab>
                   </Tabs.List>
@@ -87,10 +93,12 @@ export function NewCardModal({ isOpen, onClose, onCreate }: NewCardModalProps) {
             </div>
 
             <TextField fullWidth value={title} onChange={setTitle}>
-              <Label className="text-sm font-medium text-foreground">标题</Label>
+              <Label className="text-sm font-medium text-foreground">
+                {t("newCard.fieldTitle")}
+              </Label>
               <Input
                 variant="secondary"
-                placeholder="输入卡片标题"
+                placeholder={t("newCard.fieldTitlePlaceholder")}
                 className="text-base md:text-sm"
               />
             </TextField>
@@ -104,11 +112,13 @@ export function NewCardModal({ isOpen, onClose, onCreate }: NewCardModalProps) {
                 if (error && val.trim()) setError(null);
               }}
             >
-              <Label className="text-sm font-medium text-foreground">内容（支持 Markdown 与 LaTeX）</Label>
+              <Label className="text-sm font-medium text-foreground">
+                {t("newCard.fieldContent")}
+              </Label>
               <TextArea
                 variant="secondary"
                 rows={5}
-                placeholder="输入要点、公式或摘录…"
+                placeholder={t("newCard.fieldContentPlaceholder")}
                 className="text-base md:text-sm"
               />
               {error ? <FieldError>{error}</FieldError> : null}
@@ -117,10 +127,10 @@ export function NewCardModal({ isOpen, onClose, onCreate }: NewCardModalProps) {
 
           <Modal.Footer>
             <Button variant="ghost" onPress={onClose}>
-              取消
+              {t("common.cancel")}
             </Button>
             <Button variant="primary" onPress={handleSubmit}>
-              添加到白板
+              {t("newCard.submit")}
             </Button>
           </Modal.Footer>
         </Modal.Dialog>

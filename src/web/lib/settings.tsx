@@ -11,26 +11,34 @@ import {
 import type {
   FontFamilyPreference,
   FontSizePreference,
+  LocalePreference,
   OpenBoardSettings,
   PermissionMode,
 } from "../../core/types";
 import { api } from "./api";
+import { resolveLocale } from "./i18n";
 import { useTheme } from "./theme";
 
 const STORAGE_KEY = "open-board-settings";
 const FONT_SIZE_STORAGE_KEY = "open-board-font-size";
 const FONT_FAMILY_STORAGE_KEY = "open-board-font-family";
+const LOCALE_STORAGE_KEY = "open-board-locale";
 
 export const DEFAULT_SETTINGS: OpenBoardSettings = {
   autoObserveOnPenIdle: true,
   penIdleDelayMs: 3000,
   penOnly: false,
   theme: "system",
+  locale: "system",
   fontSize: "md",
   fontFamily: "noto-sans",
   defaultAgentId: null,
   defaultPermissionMode: "auto",
 };
+
+function isValidLocale(val: unknown): val is LocalePreference {
+  return val === "system" || val === "zh" || val === "en";
+}
 
 function isValidFontSize(val: unknown): val is FontSizePreference {
   return val === "sm" || val === "md" || val === "lg" || val === "xl";
@@ -40,13 +48,15 @@ function isValidFontFamily(val: unknown): val is FontFamilyPreference {
   return val === "noto-sans" || val === "system" || val === "wenkai";
 }
 
-function applyTypographyAttributes(
+function applyDocumentAttributes(
   fontSize: FontSizePreference,
   fontFamily: FontFamilyPreference,
+  locale: LocalePreference,
 ): void {
   if (typeof document === "undefined") return;
   document.documentElement.setAttribute("data-font-size", fontSize);
   document.documentElement.setAttribute("data-font-family", fontFamily);
+  document.documentElement.lang = resolveLocale(locale) === "zh" ? "zh-CN" : "en";
 }
 
 function readCachedSettings(): OpenBoardSettings {
@@ -55,6 +65,7 @@ function readCachedSettings(): OpenBoardSettings {
     const parsed = raw ? (JSON.parse(raw) as Partial<OpenBoardSettings>) : {};
     const mirroredSize = localStorage.getItem(FONT_SIZE_STORAGE_KEY);
     const mirroredFamily = localStorage.getItem(FONT_FAMILY_STORAGE_KEY);
+    const mirroredLocale = localStorage.getItem(LOCALE_STORAGE_KEY);
     const defaultPermissionMode: PermissionMode =
       parsed.defaultPermissionMode === "ask" || parsed.defaultPermissionMode === "auto"
         ? parsed.defaultPermissionMode
@@ -74,6 +85,11 @@ function readCachedSettings(): OpenBoardSettings {
         parsed.theme === "light" || parsed.theme === "dark" || parsed.theme === "system"
           ? parsed.theme
           : DEFAULT_SETTINGS.theme,
+      locale: isValidLocale(parsed.locale)
+        ? parsed.locale
+        : isValidLocale(mirroredLocale)
+          ? mirroredLocale
+          : DEFAULT_SETTINGS.locale,
       fontSize: isValidFontSize(parsed.fontSize)
         ? parsed.fontSize
         : isValidFontSize(mirroredSize)
@@ -100,6 +116,7 @@ function cacheSettings(next: OpenBoardSettings) {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     localStorage.setItem(FONT_SIZE_STORAGE_KEY, next.fontSize);
     localStorage.setItem(FONT_FAMILY_STORAGE_KEY, next.fontFamily);
+    localStorage.setItem(LOCALE_STORAGE_KEY, next.locale);
   } catch {
     // ignore storage errors
   }
@@ -121,8 +138,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [saving, setSaving] = useState(false);
 
   useLayoutEffect(() => {
-    applyTypographyAttributes(settings.fontSize, settings.fontFamily);
-  }, [settings.fontSize, settings.fontFamily]);
+    applyDocumentAttributes(settings.fontSize, settings.fontFamily, settings.locale);
+  }, [settings.fontSize, settings.fontFamily, settings.locale]);
 
   useEffect(() => {
     let active = true;
@@ -135,7 +152,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
           setSettings(serverSettings);
           cacheSettings(serverSettings);
           setPreference(serverSettings.theme);
-          applyTypographyAttributes(serverSettings.fontSize, serverSettings.fontFamily);
+          applyDocumentAttributes(
+            serverSettings.fontSize,
+            serverSettings.fontFamily,
+            serverSettings.locale,
+          );
         }
         setLoaded(true);
       });
@@ -151,20 +172,20 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
       setSettings(optimistic);
       cacheSettings(optimistic);
       if (patch.theme) setPreference(patch.theme);
-      applyTypographyAttributes(optimistic.fontSize, optimistic.fontFamily);
+      applyDocumentAttributes(optimistic.fontSize, optimistic.fontFamily, optimistic.locale);
       setSaving(true);
       try {
         const saved = await api.updateSettings(patch);
         setSettings(saved);
         cacheSettings(saved);
         if (saved.theme) setPreference(saved.theme);
-        applyTypographyAttributes(saved.fontSize, saved.fontFamily);
+        applyDocumentAttributes(saved.fontSize, saved.fontFamily, saved.locale);
         return saved;
       } catch (err) {
         setSettings(prev);
         cacheSettings(prev);
         setPreference(prev.theme);
-        applyTypographyAttributes(prev.fontSize, prev.fontFamily);
+        applyDocumentAttributes(prev.fontSize, prev.fontFamily, prev.locale);
         throw err;
       } finally {
         setSaving(false);
@@ -186,10 +207,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;
 }
 
-export function useStudioSettings(): SettingsContextValue {
+export function useOpenBoardSettings(): SettingsContextValue {
   const ctx = useContext(SettingsContext);
-  if (!ctx) throw new Error("useStudioSettings must be used within SettingsProvider");
+  if (!ctx) throw new Error("useOpenBoardSettings must be used within SettingsProvider");
   return ctx;
 }
-
-export const useOpenBoardSettings = useStudioSettings;

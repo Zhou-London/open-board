@@ -53,13 +53,13 @@ const EXT_LANGUAGE_MAP: Record<string, string> = {
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_DISPLAY_LINES = 600;
+const BINARY_PROBE_BYTES = 4096;
 
 export function detectLanguage(relPath: string): string {
   const base = path.basename(relPath).toLowerCase();
   if (base === 'dockerfile') return 'dockerfile';
   if (base === 'makefile') return 'makefile';
-  const ext = path.extname(base);
-  return EXT_LANGUAGE_MAP[ext] ?? 'plaintext';
+  return EXT_LANGUAGE_MAP[path.extname(base)] ?? 'plaintext';
 }
 
 export function resolveSafeSubpath(rootDir: string, relPath: string): string {
@@ -73,6 +73,43 @@ export function resolveSafeSubpath(rootDir: string, relPath: string): string {
     throw new Error('不允许读取 .git 内部目录');
   }
   return candidate;
+}
+
+async function assertTextFile(absPath: string, relPath: string): Promise<number> {
+  const stat = await fs.stat(absPath);
+  if (!stat.isFile()) {
+    throw new Error(`目标不是普通文件：${relPath}`);
+  }
+  const probeSize = Math.min(stat.size, BINARY_PROBE_BYTES);
+  if (probeSize > 0) {
+    const fh = await fs.open(absPath, 'r');
+    try {
+      const probe = Buffer.alloc(probeSize);
+      await fh.read(probe, 0, probeSize, 0);
+      for (let i = 0; i < probe.length; i += 1) {
+        if (probe[i] === 0) {
+          throw new Error(`该文件为二进制格式，暂不支持文本预览：${relPath}`);
+        }
+      }
+    } finally {
+      await fh.close();
+    }
+  }
+  return stat.size;
+}
+
+export async function validateWorkspaceFile(
+  cwd: string,
+  relPath: string,
+): Promise<{ relPath: string; language: string }> {
+  if (!relPath || !relPath.trim()) {
+    throw new Error('请指定要预览的相对文件路径');
+  }
+  const resolvedRoot = path.resolve(cwd);
+  const absPath = resolveSafeSubpath(resolvedRoot, relPath.trim());
+  await assertTextFile(absPath, relPath);
+  const cleanRel = path.relative(resolvedRoot, absPath).split(path.sep).join('/');
+  return { relPath: cleanRel, language: detectLanguage(cleanRel) };
 }
 
 export async function listWorkspaceFiles(
@@ -103,7 +140,7 @@ export async function listWorkspaceFiles(
       try {
         size = (await fs.stat(abs)).size;
       } catch {
-        // ignore stat errors
+        // Skip inaccessible stat metadata
       }
       entries.push({
         name: dirent.name,
@@ -139,12 +176,9 @@ export async function readWorkspaceFile(
   }
   const resolvedRoot = path.resolve(cwd);
   const absPath = resolveSafeSubpath(resolvedRoot, relPath.trim());
-  const stat = await fs.stat(absPath);
-  if (!stat.isFile()) {
-    throw new Error(`目标不是普通文件：${relPath}`);
-  }
+  const fileSize = await assertTextFile(absPath, relPath);
 
-  const readSize = Math.min(stat.size, MAX_READ_BYTES);
+  const readSize = Math.min(fileSize, MAX_READ_BYTES);
   const fh = await fs.open(absPath, 'r');
   let buffer: Buffer;
   try {
@@ -154,16 +188,7 @@ export async function readWorkspaceFile(
     await fh.close();
   }
 
-  // Detect binary content via NUL bytes in first 4KB
-  const probeLen = Math.min(buffer.length, 4096);
-  for (let i = 0; i < probeLen; i++) {
-    if (buffer[i] === 0) {
-      throw new Error(`该文件为二进制格式，暂不支持文本预览：${relPath}`);
-    }
-  }
-
-  const rawText = buffer.toString('utf-8');
-  const allLines = rawText.split(/\r?\n/);
+  const allLines = buffer.toString('utf-8').split(/\r?\n/);
   const totalLines = allLines.length;
 
   const effStart = Math.max(1, Math.min(totalLines, Math.floor(startLine ?? 1)));
@@ -173,19 +198,15 @@ export async function readWorkspaceFile(
       : Math.min(totalLines, effStart + MAX_DISPLAY_LINES - 1);
   const effEnd = Math.min(requestedEnd, effStart + MAX_DISPLAY_LINES - 1);
 
-  const sliced = allLines.slice(effStart - 1, effEnd).join('\n');
-  const truncated = stat.size > MAX_READ_BYTES || effEnd < totalLines;
   const cleanRel = path.relative(resolvedRoot, absPath).split(path.sep).join('/');
-
   return {
     cwd: resolvedRoot,
     relPath: cleanRel,
-    absPath,
     language: detectLanguage(cleanRel),
-    content: sliced,
+    content: allLines.slice(effStart - 1, effEnd).join('\n'),
     totalLines,
     startLine: effStart,
     endLine: effEnd,
-    truncated,
+    truncated: fileSize > MAX_READ_BYTES || effEnd < totalLines,
   };
 }

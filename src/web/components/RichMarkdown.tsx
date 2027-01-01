@@ -13,11 +13,10 @@ import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import rehypeKatex from "rehype-katex";
 import { Bookmark, Info, Lightbulb, OctagonAlert, TriangleAlert } from "lucide-react";
+import { useI18n, type MessageKey } from "../lib/i18n";
 
 interface RichMarkdownProps {
   markdown: string;
-  slug?: string;
-  assetBaseUrl?: string;
   className?: string;
   inline?: boolean;
 }
@@ -26,16 +25,16 @@ type CalloutKind = "NOTE" | "TIP" | "WARNING" | "CAUTION" | "IMPORTANT";
 
 interface CalloutMeta {
   variant: "note" | "tip" | "warning" | "caution" | "important";
-  defaultTitle: string;
+  titleKey: MessageKey;
   Icon: ComponentType<{ className?: string; "aria-hidden"?: boolean }>;
 }
 
 const CALLOUT_CONFIG: Record<CalloutKind, CalloutMeta> = {
-  NOTE: { variant: "note", defaultTitle: "说明", Icon: Info },
-  IMPORTANT: { variant: "important", defaultTitle: "重点", Icon: Bookmark },
-  TIP: { variant: "tip", defaultTitle: "提示", Icon: Lightbulb },
-  WARNING: { variant: "warning", defaultTitle: "注意", Icon: TriangleAlert },
-  CAUTION: { variant: "caution", defaultTitle: "警示", Icon: OctagonAlert },
+  NOTE: { variant: "note", titleKey: "callout.note", Icon: Info },
+  IMPORTANT: { variant: "important", titleKey: "callout.important", Icon: Bookmark },
+  TIP: { variant: "tip", titleKey: "callout.tip", Icon: Lightbulb },
+  WARNING: { variant: "warning", titleKey: "callout.warning", Icon: TriangleAlert },
+  CAUTION: { variant: "caution", titleKey: "callout.caution", Icon: OctagonAlert },
 };
 
 const CALLOUT_PREFIX_RE = /^\[!(NOTE|TIP|WARNING|CAUTION|IMPORTANT)\]([ \t]*)/i;
@@ -61,32 +60,12 @@ const STUDIO_SANITIZE_SCHEMA = {
 };
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
-// Order matters: parse raw HTML (parse5) -> sanitize against XSS -> render KaTeX
+// Order matters: parse raw HTML -> sanitize against XSS -> render KaTeX
 const REHYPE_PLUGINS: ComponentProps<typeof Markdown>["rehypePlugins"] = [
   rehypeRaw,
   [rehypeSanitize, STUDIO_SANITIZE_SCHEMA],
   rehypeKatex,
 ];
-
-function resolveImageSrc(src: string | undefined, slug?: string, assetBaseUrl?: string): string {
-  if (!src) return "";
-  if (
-    src.startsWith("http://") ||
-    src.startsWith("https://") ||
-    src.startsWith("data:") ||
-    src.startsWith("/")
-  ) {
-    return src;
-  }
-  const cleaned = src.replace(/^(\.\.\/)+/, "").replace(/^\.\//, "");
-  const assetRel = cleaned.startsWith("assets/") ? cleaned.slice("assets/".length) : cleaned;
-  if (assetBaseUrl) {
-    const base = assetBaseUrl.endsWith("/") ? assetBaseUrl : `${assetBaseUrl}/`;
-    return `${base}${assetRel}`;
-  }
-  void slug;
-  return src;
-}
 
 function hasNonEmptyNodes(nodes: ReactNode[]): boolean {
   return nodes.some((node) => {
@@ -113,9 +92,7 @@ function parseObsidianCallout(children: ReactNode): {
   }
 
   const pChildren = Children.toArray(firstBlock.props.children);
-  if (pChildren.length === 0 || typeof pChildren[0] !== "string") {
-    return null;
-  }
+  if (pChildren.length === 0 || typeof pChildren[0] !== "string") return null;
 
   const match = pChildren[0].match(CALLOUT_PREFIX_RE);
   if (!match) return null;
@@ -136,7 +113,6 @@ function parseObsidianCallout(children: ReactNode): {
       firstBodyNodes.push(item);
       continue;
     }
-
     if (typeof item === "string") {
       const nlIdx = item.indexOf("\n");
       if (nlIdx !== -1) {
@@ -159,18 +135,9 @@ function parseObsidianCallout(children: ReactNode): {
     .slice(firstIdx + 1)
     .filter((node) => !(typeof node === "string" && node.trim() === ""));
 
-  return {
-    kind,
-    customTitle,
-    firstBodyNodes,
-    restBlocks,
-  };
+  return { kind, customTitle, firstBodyNodes, restBlocks };
 }
 
-/**
- * Normalizes LaTeX delimiters (\(...\) -> $...$, \[...\] -> $$...$$) and fixes CommonMark
- * CJK punctuation flanking around **bold** spans strictly outside fenced/inline code blocks.
- */
 export function normalizeRichMarkdown(raw: string): string {
   if (!raw) return "";
   const codeSegments = raw.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
@@ -180,14 +147,12 @@ export function normalizeRichMarkdown(raw: string): string {
       let out = segment;
       out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_m, expr: string) => `\n$$\n${expr.trim()}\n$$\n`);
       out = out.replace(/\\\((.+?)\\\)/g, (_m, expr: string) => `$${expr.trim()}$`);
-      // Expand single-line standalone $$...$$ paragraphs onto multiline display blocks for remark-math v6
       out = out.replace(
         /^[ \t]*\$\$([^\n$]+?)\$\$[ \t]*$/gm,
         (_m, expr: string) => `\n$$\n${expr.trim()}\n$$\n`,
       );
 
-      // Mask math blocks with punctuation-bounded placeholders so **bold** wrapping $...$
-      // is seen intact and CommonMark flanking spaces are applied whenever $ or CJK punct touches **
+      // Mask math before fixing CommonMark CJK punctuation flanking around **bold**
       const maskedMath: string[] = [];
       out = out.replace(/(\$\$[\s\S]*?\$\$|\$[^$\n]+\$)/g, (match) => {
         const idx = maskedMath.length;
@@ -215,7 +180,8 @@ export function normalizeRichMarkdown(raw: string): string {
     .join("");
 }
 
-export function RichMarkdown({ markdown, slug, assetBaseUrl, className, inline = false }: RichMarkdownProps) {
+export function RichMarkdown({ markdown, className, inline = false }: RichMarkdownProps) {
+  const { t } = useI18n();
   const normalized = useMemo(() => normalizeRichMarkdown(markdown), [markdown]);
 
   if (inline) {
@@ -253,9 +219,7 @@ export function RichMarkdown({ markdown, slug, assetBaseUrl, className, inline =
         components={{
           blockquote: ({ children, ...rest }) => {
             const callout = parseObsidianCallout(children);
-            if (!callout) {
-              return <blockquote {...rest}>{children}</blockquote>;
-            }
+            if (!callout) return <blockquote {...rest}>{children}</blockquote>;
             const meta = CALLOUT_CONFIG[callout.kind];
             const { Icon } = meta;
             const hasCustomTitle = hasNonEmptyNodes(callout.customTitle);
@@ -268,7 +232,7 @@ export function RichMarkdown({ markdown, slug, assetBaseUrl, className, inline =
               >
                 <div className="studio-callout-title">
                   <Icon className="studio-callout-icon" aria-hidden />
-                  <span>{hasCustomTitle ? callout.customTitle : meta.defaultTitle}</span>
+                  <span>{hasCustomTitle ? callout.customTitle : t(meta.titleKey)}</span>
                 </div>
                 {hasBody ? (
                   <div className="studio-callout-body">
@@ -285,12 +249,7 @@ export function RichMarkdown({ markdown, slug, assetBaseUrl, className, inline =
             </div>
           ),
           img: ({ src, alt, ...rest }) => (
-            <img
-              {...rest}
-              src={resolveImageSrc(src, slug, assetBaseUrl)}
-              alt={alt ?? "学习草图"}
-              loading="lazy"
-            />
+            <img {...rest} src={src ?? ""} alt={alt ?? t("markdown.imageAlt")} loading="lazy" />
           ),
           a: ({ href, children, ...rest }) => (
             <a

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   Button,
@@ -13,14 +13,39 @@ import {
   TextField,
   Tooltip,
 } from "@heroui/react";
-import { ChevronDown, Mic, Send, Shield, ShieldCheck, Square, Wrench } from "lucide-react";
-import type { AiChatWidget as AiChatWidgetType, PermissionMode } from "../../../core/types";
+import {
+  ArrowDown,
+  Blocks,
+  Brain,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Circle,
+  FileText,
+  ListChecks,
+  Mic,
+  Pencil,
+  Search,
+  Send,
+  Shield,
+  ShieldCheck,
+  Square,
+  Terminal,
+  Wrench,
+  XCircle,
+} from "lucide-react";
+import type {
+  AiChatWidget as AiChatWidgetType,
+  ChatMessage,
+  PermissionMode,
+  ToolEventSummary,
+} from "../../../core/types";
+import { getLocalizedToolLabel, useI18n } from "../../lib/i18n";
+import { formatDurationMs } from "../../lib/labels";
 import { RichMarkdown } from "../RichMarkdown";
 
 interface AiChatWidgetProps {
   widget: AiChatWidgetType;
-  slug?: string;
-  assetBaseUrl?: string;
   isStreaming: boolean;
   permissionMode?: PermissionMode;
   onChangePermissionMode?: (mode: PermissionMode) => void;
@@ -40,21 +65,230 @@ type SpeechRecognitionCtor = new () => {
   stop: () => void;
 };
 
-function blobToBase64(blob: Blob): Promise<string> {
+function blobToBase64(blob: Blob, errorMessage: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onloadend = () => {
-      resolve(typeof reader.result === "string" ? reader.result : "");
-    };
-    reader.onerror = () => reject(new Error("无法读取录音文件"));
+    reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(new Error(errorMessage));
     reader.readAsDataURL(blob);
   });
 }
 
+function renderToolIcon(tool: ToolEventSummary) {
+  const cls = "size-3.5 shrink-0 text-muted";
+  const kind = (tool.kind ?? "").toLowerCase();
+  const name = tool.name.toLowerCase();
+  if (name.includes("board_")) return <Blocks className={cls} aria-hidden="true" />;
+  if (kind === "read" || name.includes("read") || name.includes("view")) {
+    return <FileText className={cls} aria-hidden="true" />;
+  }
+  if (kind === "edit" || kind === "write" || name.includes("edit") || name.includes("write")) {
+    return <Pencil className={cls} aria-hidden="true" />;
+  }
+  if (kind === "execute" || name.includes("command") || name.includes("bash") || name.includes("shell")) {
+    return <Terminal className={cls} aria-hidden="true" />;
+  }
+  if (kind === "search" || name.includes("grep") || name.includes("search") || name.includes("find")) {
+    return <Search className={cls} aria-hidden="true" />;
+  }
+  return <Wrench className={cls} aria-hidden="true" />;
+}
+
+function AgentProgressBlock({ msg }: { msg: ChatMessage }) {
+  const { locale, t } = useI18n();
+  const tools = msg.toolEvents ?? [];
+  const plan = msg.plan ?? [];
+  const thought = (msg.thought ?? "").trim();
+  const isStreaming = Boolean(msg.streaming);
+
+  const [expanded, setExpanded] = useState(isStreaming);
+  const [elapsedMs, setElapsedMs] = useState<number>(msg.turnDurationMs ?? 0);
+  const startTimeRef = useRef<number>(Date.parse(msg.createdAt) || Date.now());
+
+  useEffect(() => {
+    if (isStreaming) {
+      setExpanded(true);
+      const timer = window.setInterval(() => {
+        setElapsedMs(Math.max(0, Date.now() - startTimeRef.current));
+      }, 250);
+      return () => window.clearInterval(timer);
+    }
+    setExpanded(false);
+    if (msg.turnDurationMs !== undefined) setElapsedMs(msg.turnDurationMs);
+    return undefined;
+  }, [isStreaming, msg.turnDurationMs]);
+
+  const runningTool = tools.find((t) => t.status === "running");
+  const failedCount = tools.filter((t) => t.status === "failed").length;
+  const activePlan = plan.find((p) => p.status === "in_progress");
+  const completedPlanCount = plan.filter((p) => p.status === "completed").length;
+
+  const hasProgressData = tools.length > 0 || plan.length > 0 || thought.length > 0;
+  if (!hasProgressData && !isStreaming) return null;
+
+  const runningToolLabel = runningTool
+    ? getLocalizedToolLabel(runningTool.name, runningTool.label, locale)
+    : "";
+
+  const headline = isStreaming
+    ? runningTool
+      ? runningTool.detail
+        ? `${runningToolLabel} · ${runningTool.detail}`
+        : runningToolLabel
+      : activePlan
+        ? activePlan.content
+        : thought
+          ? t("chat.thinking")
+          : t("chat.processing")
+    : tools.length > 0
+      ? failedCount > 0
+        ? t("chat.stepsWithErrors", { count: tools.length, failed: failedCount })
+        : t("chat.stepsDone", { count: tools.length })
+      : plan.length > 0
+        ? t("chat.planSummary", { done: completedPlanCount, total: plan.length })
+        : t("chat.thoughtDone");
+
+  const durationText = formatDurationMs(isStreaming ? elapsedMs : msg.turnDurationMs);
+
+  return (
+    <Disclosure isExpanded={expanded} onExpandedChange={setExpanded} className="w-full max-w-full">
+      <Disclosure.Heading className="m-0">
+        <Button slot="trigger" size="sm" variant="tertiary" className="max-w-full justify-start">
+          {isStreaming ? (
+            <Spinner size="sm" color="accent" />
+          ) : failedCount > 0 ? (
+            <XCircle className="size-3.5 text-danger shrink-0" aria-hidden="true" />
+          ) : (
+            <CheckCircle2 className="size-3.5 text-success shrink-0" aria-hidden="true" />
+          )}
+          <span className="truncate text-xs min-w-0">{headline}</span>
+          {durationText ? (
+            <span className="font-mono text-xs text-muted tabular-nums shrink-0">
+              {durationText}
+            </span>
+          ) : null}
+          <Disclosure.Indicator>
+            <ChevronDown className="size-4 shrink-0" aria-hidden="true" />
+          </Disclosure.Indicator>
+        </Button>
+      </Disclosure.Heading>
+
+      {hasProgressData ? (
+        <Disclosure.Content>
+          <Disclosure.Body className="pt-2">
+            <Surface variant="secondary" className="rounded-2xl p-3 flex flex-col gap-3">
+              {plan.length > 0 ? (
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs text-muted">
+                    <span className="flex items-center gap-1.5 font-medium text-foreground">
+                      <ListChecks className="size-3.5 text-accent" aria-hidden="true" />
+                      <span>{t("chat.planHeading")}</span>
+                    </span>
+                    <span className="font-mono tabular-nums">
+                      {completedPlanCount}/{plan.length}
+                    </span>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    {plan.map((step, i) => (
+                      <div key={i} className="flex items-start gap-2 text-xs min-w-0">
+                        {step.status === "completed" ? (
+                          <Check className="size-3.5 text-success shrink-0 mt-0.5" aria-hidden="true" />
+                        ) : step.status === "in_progress" ? (
+                          <Spinner size="sm" color="accent" className="shrink-0 mt-0.5" />
+                        ) : (
+                          <Circle className="size-3 text-muted shrink-0 mt-1" aria-hidden="true" />
+                        )}
+                        <span
+                          className={`min-w-0 break-words ${
+                            step.status === "completed"
+                              ? "text-muted line-through"
+                              : step.status === "in_progress"
+                                ? "text-foreground font-medium"
+                                : "text-muted"
+                          }`}
+                        >
+                          {step.content}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {thought ? (
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-muted">
+                    <Brain className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t("chat.thoughtHeading")}</span>
+                  </div>
+                  <div className="max-h-32 overflow-y-auto rounded-xl bg-surface px-3 py-2 text-xs text-muted whitespace-pre-wrap break-words leading-relaxed">
+                    {thought}
+                  </div>
+                </div>
+              ) : null}
+
+              {tools.length > 0 ? (
+                <div className="flex flex-col gap-1.5">
+                  {tools.map((tool) => (
+                    <div key={tool.id} className="flex flex-col gap-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2 text-xs min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {renderToolIcon(tool)}
+                          <span className="font-medium text-foreground shrink-0">
+                            {getLocalizedToolLabel(tool.name, tool.label, locale)}
+                          </span>
+                          {tool.detail ? (
+                            <span className="font-mono text-muted truncate min-w-0">
+                              {tool.detail}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {tool.durationMs !== undefined ? (
+                            <span className="font-mono text-xs text-muted tabular-nums">
+                              {formatDurationMs(tool.durationMs)}
+                            </span>
+                          ) : null}
+                          <Chip
+                            size="sm"
+                            variant="soft"
+                            color={
+                              tool.status === "completed"
+                                ? "success"
+                                : tool.status === "failed"
+                                  ? "danger"
+                                  : "accent"
+                            }
+                          >
+                            <Chip.Label>
+                              {tool.status === "completed"
+                                ? t("chat.toolDone")
+                                : tool.status === "failed"
+                                  ? t("chat.toolFailed")
+                                  : t("chat.toolRunning")}
+                            </Chip.Label>
+                          </Chip>
+                        </div>
+                      </div>
+                      {tool.output && tool.status === "failed" ? (
+                        <div className="pl-5 text-xs font-mono text-danger break-words">
+                          {tool.output}
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </Surface>
+          </Disclosure.Body>
+        </Disclosure.Content>
+      ) : null}
+    </Disclosure>
+  );
+}
+
 export function AiChatWidget({
   widget,
-  slug,
-  assetBaseUrl,
   isStreaming,
   permissionMode,
   onChangePermissionMode,
@@ -62,33 +296,59 @@ export function AiChatWidget({
   onSendVoice,
   onCancelTurn,
 }: AiChatWidgetProps) {
+  const { locale, t } = useI18n();
   const [inputText, setInputText] = useState("");
   const [inputError, setInputError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const isPinnedBottomRef = useRef(true);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const speechRef = useRef<InstanceType<SpeechRecognitionCtor> | null>(null);
 
   const { messages } = widget.data;
+  const lastMsg = messages[messages.length - 1];
 
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    const maxHeight = 112;
-    el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
   }, [inputText]);
 
-  useEffect(() => {
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const pinned = distance < 48;
+    isPinnedBottomRef.current = pinned;
+    setShowScrollBottom(!pinned && el.scrollHeight > el.clientHeight + 80);
+  }, []);
+
+  const scrollToBottom = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [messages.length, messages[messages.length - 1]?.text]);
+    isPinnedBottomRef.current = true;
+    setShowScrollBottom(false);
+  }, []);
+
+  useEffect(() => {
+    if (!isPinnedBottomRef.current) return;
+    const el = scrollContainerRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [
+    messages.length,
+    lastMsg?.text,
+    lastMsg?.thought,
+    lastMsg?.toolEvents?.length,
+    lastMsg?.plan?.length,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -102,18 +362,19 @@ export function AiChatWidget({
   const handleSubmit = async () => {
     const trimmed = inputText.trim();
     if (!trimmed) {
-      setInputError("请先输入你的想法或问题再发送。");
+      setInputError(t("chat.inputRequired"));
       return;
     }
     if (isSubmitting || isStreaming) return;
     setInputError(null);
     setIsSubmitting(true);
+    isPinnedBottomRef.current = true;
     try {
       setInputText("");
       await onSendMessage(trimmed);
     } catch (err) {
       setInputText(trimmed);
-      setInputError(err instanceof Error ? err.message : "发送失败，请稍后重试。");
+      setInputError(err instanceof Error ? err.message : t("chat.sendError"));
     } finally {
       setIsSubmitting(false);
     }
@@ -162,12 +423,10 @@ export function AiChatWidget({
           chunksRef.current = [];
           if (blob.size === 0) return;
           try {
-            const base64 = await blobToBase64(blob);
+            const base64 = await blobToBase64(blob, t("chat.voiceReadError"));
             await onSendVoice(base64, mimeType);
           } catch (err) {
-            setVoiceError(
-              err instanceof Error ? err.message : "语音发送失败，请重试或改为文字输入。",
-            );
+            setVoiceError(err instanceof Error ? err.message : t("chat.voiceSendError"));
           }
         };
 
@@ -181,14 +440,19 @@ export function AiChatWidget({
     }
 
     const SpeechCtor =
-      (window as unknown as { SpeechRecognition?: SpeechRecognitionCtor; webkitSpeechRecognition?: SpeechRecognitionCtor })
-        .SpeechRecognition ??
-      (window as unknown as { webkitSpeechRecognition?: SpeechRecognitionCtor }).webkitSpeechRecognition;
+      (
+        window as unknown as {
+          SpeechRecognition?: SpeechRecognitionCtor;
+          webkitSpeechRecognition?: SpeechRecognitionCtor;
+        }
+      ).SpeechRecognition ??
+      (window as unknown as { webkitSpeechRecognition?: SpeechRecognitionCtor })
+        .webkitSpeechRecognition;
 
     if (SpeechCtor) {
       try {
         const recognition = new SpeechCtor();
-        recognition.lang = "zh-CN";
+        recognition.lang = locale === "zh" ? "zh-CN" : "en-US";
         recognition.interimResults = false;
         recognition.maxAlternatives = 1;
         recognition.onresult = (evt) => {
@@ -199,7 +463,7 @@ export function AiChatWidget({
           }
         };
         recognition.onerror = () => {
-          setVoiceError("语音识别未获取到音频，请检查麦克风权限或改用文字输入。");
+          setVoiceError(t("chat.voiceNoAudio"));
           setIsRecording(false);
         };
         recognition.onend = () => setIsRecording(false);
@@ -212,122 +476,63 @@ export function AiChatWidget({
       }
     }
 
-    setVoiceError("当前浏览器无法开启麦克风录音，请改用文字输入或检查麦克风权限。");
+    setVoiceError(t("chat.voiceUnsupported"));
   };
 
   return (
-    <div className="flex flex-col h-full min-h-0">
-      <ScrollShadow ref={scrollContainerRef} className="flex-1 min-h-0 p-4 md:p-5 select-text">
+    <div className="flex flex-col h-full min-h-0 relative">
+      <ScrollShadow
+        ref={scrollContainerRef}
+        onScroll={handleScroll}
+        className="flex-1 min-h-0 p-4 md:p-5 select-text"
+      >
         <div className="studio-reading-measure flex flex-col gap-5">
           {messages.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-4 text-center py-8">
-              <p className="text-sm text-muted m-0">
-                直接提问开始，Agent 可在白板上生成卡片、代码预览与交互实验。
-              </p>
+            <div className="flex flex-col items-center justify-center gap-3 text-center py-8">
+              <p className="text-sm text-muted m-0">{t("chat.empty")}</p>
             </div>
           ) : (
             messages.map((msg, idx) => {
               const isUser = msg.role === "user";
               const prevMsg = idx > 0 ? messages[idx - 1] : null;
               const isNewTurn = isUser && prevMsg !== null && prevMsg.role !== "user";
-              const tools = msg.toolEvents ?? [];
-              const runningTool = tools.find((t) => t.status === "running");
 
               return (
                 <div
                   key={msg.id}
-                  className={`flex flex-col gap-2 ${isUser ? "items-end" : "items-start"} ${
+                  className={`flex flex-col gap-2 min-w-0 ${isUser ? "items-end" : "items-start"} ${
                     isNewTurn ? "border-t border-separator/70 pt-5" : ""
                   }`}
                 >
-                  {!isUser && tools.length > 0 ? (
-                    <Disclosure className="w-full max-w-full">
-                      <Disclosure.Heading className="m-0">
-                        <Button
-                          slot="trigger"
-                          size="sm"
-                          variant="tertiary"
-                          className="max-w-full"
-                        >
-                          {runningTool ? (
-                            <Spinner size="sm" color="accent" />
-                          ) : (
-                            <Wrench className="size-4 shrink-0" aria-hidden="true" />
-                          )}
-                          <span className="truncate text-xs">
-                            {runningTool
-                              ? runningTool.label
-                              : `已完成 ${tools.length} 项白板操作`}
-                          </span>
-                          <Disclosure.Indicator>
-                            <ChevronDown className="size-4" aria-hidden="true" />
-                          </Disclosure.Indicator>
-                        </Button>
-                      </Disclosure.Heading>
-                      <Disclosure.Content>
-                        <Disclosure.Body className="pt-2">
-                          <Surface
-                            variant="secondary"
-                            className="rounded-2xl p-2 flex flex-col gap-2"
-                          >
-                            {tools.map((tool) => (
-                              <div
-                                key={tool.id}
-                                className="flex items-center justify-between gap-2 px-2 text-xs text-muted"
-                              >
-                                <span className="truncate">{tool.label}</span>
-                                <Chip
-                                  size="sm"
-                                  variant="soft"
-                                  color={
-                                    tool.status === "completed"
-                                      ? "success"
-                                      : tool.status === "failed"
-                                        ? "danger"
-                                        : "accent"
-                                  }
-                                >
-                                  <Chip.Label>
-                                    {tool.status === "completed"
-                                      ? "完成"
-                                      : tool.status === "failed"
-                                        ? "失败"
-                                        : "进行中"}
-                                  </Chip.Label>
-                                </Chip>
-                              </div>
-                            ))}
-                          </Surface>
-                        </Disclosure.Body>
-                      </Disclosure.Content>
-                    </Disclosure>
-                  ) : null}
+                  {!isUser ? <AgentProgressBlock msg={msg} /> : null}
 
                   {isUser ? (
                     <Surface
                       variant="secondary"
                       className="max-w-[85%] rounded-2xl px-4 py-2.5 text-foreground"
                     >
-                      <RichMarkdown markdown={msg.text} slug={slug} assetBaseUrl={assetBaseUrl} />
+                      <RichMarkdown markdown={msg.text} />
                     </Surface>
-                  ) : (
-                    <div className="w-full text-foreground">
-                      {msg.text ? (
-                        <RichMarkdown markdown={msg.text} slug={slug} assetBaseUrl={assetBaseUrl} />
-                      ) : msg.streaming ? (
-                        <div className="flex items-center gap-2 text-sm text-muted">
-                          <Spinner size="sm" color="accent" />
-                          <span>正在思考与整理白板...</span>
-                        </div>
-                      ) : null}
+                  ) : msg.text ? (
+                    <div className="w-full text-foreground min-w-0">
+                      <RichMarkdown markdown={msg.text} />
                     </div>
-                  )}
+                  ) : null}
                 </div>
               );
             })
           )}
         </div>
       </ScrollShadow>
+
+      {showScrollBottom ? (
+        <div className="absolute right-4 bottom-24 z-10">
+          <Button size="sm" variant="secondary" onPress={scrollToBottom} className="shadow-overlay">
+            <ArrowDown className="size-3.5" aria-hidden="true" />
+            <span>{t("chat.scrollToBottom")}</span>
+          </Button>
+        </div>
+      ) : null}
 
       <div className="shrink-0 p-3 md:p-4 border-t border-separator bg-surface flex flex-col gap-2">
         {voiceError ? (
@@ -349,14 +554,14 @@ export function AiChatWidget({
           }}
         >
           <div className="flex items-center justify-between gap-2">
-            <Label className="text-xs font-medium text-muted">提问或指令</Label>
+            <Label className="text-xs font-medium text-muted">{t("chat.inputLabel")}</Label>
             {permissionMode && onChangePermissionMode ? (
               <Tooltip delay={400}>
                 <Button
                   size="sm"
                   variant="ghost"
                   className="h-6 px-2 text-xs text-muted"
-                  aria-label="切换会话权限模式"
+                  aria-label={t("chat.togglePermission")}
                   onPress={() =>
                     onChangePermissionMode(permissionMode === "auto" ? "ask" : "auto")
                   }
@@ -366,10 +571,18 @@ export function AiChatWidget({
                   ) : (
                     <Shield className="size-3.5 text-warning" aria-hidden="true" />
                   )}
-                  <span>{permissionMode === "auto" ? "自动权限" : "逐项审批"}</span>
+                  <span>
+                    {permissionMode === "auto"
+                      ? t("board.permissionAutoChip")
+                      : t("board.permissionAskChip")}
+                  </span>
                 </Button>
                 <Tooltip.Content>
-                  <p>点击切换：{permissionMode === "auto" ? "自动放行" : "写文件/执行命令弹窗审批"}</p>
+                  <p>
+                    {permissionMode === "auto"
+                      ? t("board.menuSwitchToAsk")
+                      : t("board.menuSwitchToAuto")}
+                  </p>
                 </Tooltip.Content>
               </Tooltip>
             ) : null}
@@ -380,7 +593,7 @@ export function AiChatWidget({
               ref={textareaRef}
               variant="secondary"
               rows={1}
-              placeholder="输入问题…"
+              placeholder={t("chat.inputPlaceholder")}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
@@ -394,7 +607,7 @@ export function AiChatWidget({
                 <Button
                   isIconOnly
                   variant={isRecording ? "danger" : "secondary"}
-                  aria-label={isRecording ? "停止语音录制" : "语音输入"}
+                  aria-label={isRecording ? t("chat.stopRecording") : t("chat.voiceInput")}
                   isDisabled={isStreaming && !isRecording}
                   onPress={() => void toggleVoiceRecording()}
                 >
@@ -405,23 +618,23 @@ export function AiChatWidget({
                   )}
                 </Button>
                 <Tooltip.Content>
-                  <p>{isRecording ? "停止录音" : "语音输入"}</p>
+                  <p>{isRecording ? t("chat.stopRecording") : t("chat.voiceInput")}</p>
                 </Tooltip.Content>
               </Tooltip>
 
               {isStreaming ? (
                 <Button
                   variant="danger-soft"
-                  aria-label="停止当前回复"
+                  aria-label={t("chat.stopLabel")}
                   onPress={() => void onCancelTurn()}
                 >
                   <Square className="size-4" aria-hidden="true" />
-                  <span>停止</span>
+                  <span>{t("chat.stop")}</span>
                 </Button>
               ) : (
                 <Button
                   variant="primary"
-                  aria-label="发送消息"
+                  aria-label={t("chat.sendLabel")}
                   isPending={isSubmitting}
                   isDisabled={isSubmitting}
                   onPress={() => void handleSubmit()}
@@ -431,7 +644,7 @@ export function AiChatWidget({
                   ) : (
                     <Send className="size-4" aria-hidden="true" />
                   )}
-                  <span className="hidden xs:inline">发送</span>
+                  <span className="hidden xs:inline">{t("chat.send")}</span>
                 </Button>
               )}
             </div>

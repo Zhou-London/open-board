@@ -23,6 +23,7 @@ import {
   Redo2,
   Undo2,
 } from "lucide-react";
+import { useI18n } from "../../lib/i18n";
 import { getInkSwatches, type InkSwatchOption } from "../../lib/media";
 import { useTheme } from "../../lib/theme";
 
@@ -65,7 +66,8 @@ export function PaletteWidget({
   onClearAllInk,
 }: PaletteWidgetProps) {
   const { resolved: theme } = useTheme();
-  const [swatches, setSwatches] = useState<InkSwatchOption[]>(() => getInkSwatches(theme));
+  const { locale, t } = useI18n();
+  const [swatches, setSwatches] = useState<InkSwatchOption[]>(() => getInkSwatches(theme, locale));
   const [collapsed, setCollapsed] = useState(false);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const dragRef = useRef<{
@@ -77,8 +79,8 @@ export function PaletteWidget({
   } | null>(null);
 
   useEffect(() => {
-    setSwatches(getInkSwatches(theme));
-  }, [theme]);
+    setSwatches(getInkSwatches(theme, locale));
+  }, [theme, locale]);
 
   const handleDragStart = (event: React.PointerEvent<HTMLDivElement>) => {
     event.stopPropagation();
@@ -108,7 +110,12 @@ export function PaletteWidget({
     dragRef.current = null;
   };
 
-  const sizeLabel = sizeTier === "thin" ? "细" : sizeTier === "thick" ? "粗" : "中";
+  const sizeLabel =
+    sizeTier === "thin"
+      ? t("palette.sizeThin")
+      : sizeTier === "thick"
+        ? t("palette.sizeThick")
+        : t("palette.sizeMedium");
   const dotRadius = sizeTier === "thin" ? 2.5 : sizeTier === "thick" ? 5.5 : 4;
   const activeSwatch = swatches.find((s) => s.token === colorToken) ?? swatches[0];
 
@@ -124,14 +131,14 @@ export function PaletteWidget({
             isIconOnly
             variant="primary"
             size="lg"
-            aria-label="展开画板工具栏"
+            aria-label={t("palette.expand")}
             onPress={() => setCollapsed(false)}
             className="shadow-overlay"
           >
             <Pen className="size-4" aria-hidden="true" />
           </Button>
           <Tooltip.Content>
-            <p>展开画板工具栏</p>
+            <p>{t("palette.expand")}</p>
           </Tooltip.Content>
         </Tooltip>
       </div>
@@ -145,8 +152,7 @@ export function PaletteWidget({
       style={{ transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }}
       className="absolute bottom-4 left-4 z-20 max-w-[calc(100%-32px)]"
     >
-      <Toolbar isAttached aria-label="画板工具栏" className="px-2">
-        {/* Drag grip */}
+      <Toolbar isAttached aria-label={t("palette.label")} className="px-2">
         <div
           role="presentation"
           onPointerDown={handleDragStart}
@@ -154,17 +160,16 @@ export function PaletteWidget({
           onPointerUp={handleDragEnd}
           onPointerCancel={handleDragEnd}
           className="h-8 w-4 flex items-center justify-center text-muted cursor-grab active:cursor-grabbing touch-none"
-          title="拖动画板工具栏"
+          title={t("palette.dragTooltip")}
         >
           <GripVertical className="size-4" aria-hidden="true" />
         </div>
 
-        {/* Drawing tool toggle group */}
         <ToggleButtonGroup
           size="sm"
           selectionMode="single"
           disallowEmptySelection
-          aria-label="绘图工具"
+          aria-label={t("palette.toolsLabel")}
           selectedKeys={new Set([tool])}
           onSelectionChange={(keys) => {
             const picked = Array.from(keys)[0];
@@ -180,62 +185,61 @@ export function PaletteWidget({
           }}
         >
           <Tooltip delay={400}>
-            <ToggleButton isIconOnly id="select" aria-label="选择与平移">
+            <ToggleButton isIconOnly id="select" aria-label={t("palette.select")}>
               <MousePointer2 className="size-4" aria-hidden="true" />
             </ToggleButton>
             <Tooltip.Content>
-              <p>选择与平移</p>
+              <p>{t("palette.select")}</p>
             </Tooltip.Content>
           </Tooltip>
 
           <Tooltip delay={400}>
-            <ToggleButton isIconOnly id="pen" aria-label="画笔">
+            <ToggleButton isIconOnly id="pen" aria-label={t("palette.pen")}>
               <ToggleButtonGroup.Separator />
               <Pen className="size-4" aria-hidden="true" />
             </ToggleButton>
             <Tooltip.Content>
-              <p>画笔</p>
+              <p>{t("palette.pen")}</p>
             </Tooltip.Content>
           </Tooltip>
 
           <Tooltip delay={400}>
-            <ToggleButton isIconOnly id="highlighter" aria-label="荧光笔">
+            <ToggleButton isIconOnly id="highlighter" aria-label={t("palette.highlighter")}>
               <ToggleButtonGroup.Separator />
               <Highlighter className="size-4" aria-hidden="true" />
             </ToggleButton>
             <Tooltip.Content>
-              <p>荧光笔</p>
+              <p>{t("palette.highlighter")}</p>
             </Tooltip.Content>
           </Tooltip>
 
           <Tooltip delay={400}>
-            <ToggleButton isIconOnly id="eraser" aria-label="橡皮">
+            <ToggleButton isIconOnly id="eraser" aria-label={t("palette.eraser")}>
               <ToggleButtonGroup.Separator />
               <Eraser className="size-4" aria-hidden="true" />
             </ToggleButton>
             <Tooltip.Content>
-              <p>橡皮</p>
+              <p>{t("palette.eraser")}</p>
             </Tooltip.Content>
           </Tooltip>
 
           <Tooltip delay={400}>
-            <ToggleButton isIconOnly id="lasso" aria-label="套索选择">
+            <ToggleButton isIconOnly id="lasso" aria-label={t("palette.lasso")}>
               <ToggleButtonGroup.Separator />
               <Lasso className="size-4" aria-hidden="true" />
             </ToggleButton>
             <Tooltip.Content>
-              <p>套索选择</p>
+              <p>{t("palette.lasso")}</p>
             </Tooltip.Content>
           </Tooltip>
         </ToggleButtonGroup>
 
         <Separator orientation="vertical" />
 
-        {/* Token-driven ColorSwatchPicker */}
         <ColorSwatchPicker
           key={theme}
           size="sm"
-          aria-label="墨迹颜色"
+          aria-label={t("palette.inkColor")}
           value={parseColor(activeSwatch.hex)}
           onChange={(color) => {
             const hex = color.toString("hex").toLowerCase();
@@ -252,7 +256,7 @@ export function PaletteWidget({
             <ColorSwatchPicker.Item
               key={`${theme}-${ink.token}-${ink.hex}`}
               color={ink.hex}
-              aria-label={`颜色：${ink.label}`}
+              aria-label={t("palette.colorAria", { label: ink.label })}
             >
               <ColorSwatchPicker.Swatch />
               <ColorSwatchPicker.Indicator />
@@ -262,14 +266,13 @@ export function PaletteWidget({
 
         <Separator orientation="vertical" />
 
-        {/* Stroke thickness + Undo / Redo */}
         <ButtonGroup size="sm" variant="ghost">
           <Tooltip delay={400}>
             <Button
               isIconOnly
               size="sm"
               variant="ghost"
-              aria-label={`笔迹粗细：${sizeLabel}`}
+              aria-label={t("palette.sizeTooltip", { size: sizeLabel })}
               onPress={onCycleSize}
             >
               <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -277,7 +280,7 @@ export function PaletteWidget({
               </svg>
             </Button>
             <Tooltip.Content>
-              <p>笔迹粗细：{sizeLabel}</p>
+              <p>{t("palette.sizeTooltip", { size: sizeLabel })}</p>
             </Tooltip.Content>
           </Tooltip>
 
@@ -286,14 +289,14 @@ export function PaletteWidget({
               isIconOnly
               size="sm"
               variant="ghost"
-              aria-label="撤销手绘"
+              aria-label={t("palette.undoInk")}
               isDisabled={!canUndo}
               onPress={onUndo}
             >
               <Undo2 className="size-4" aria-hidden="true" />
             </Button>
             <Tooltip.Content>
-              <p>撤销</p>
+              <p>{t("palette.undo")}</p>
             </Tooltip.Content>
           </Tooltip>
 
@@ -302,21 +305,20 @@ export function PaletteWidget({
               isIconOnly
               size="sm"
               variant="ghost"
-              aria-label="重做手绘"
+              aria-label={t("palette.redoInk")}
               isDisabled={!canRedo}
               onPress={onRedo}
             >
               <Redo2 className="size-4" aria-hidden="true" />
             </Button>
             <Tooltip.Content>
-              <p>重做</p>
+              <p>{t("palette.redo")}</p>
             </Tooltip.Content>
           </Tooltip>
         </ButtonGroup>
 
-        {/* Secondary palette actions */}
         <Dropdown>
-          <Button isIconOnly size="sm" variant="ghost" aria-label="画板更多工具">
+          <Button isIconOnly size="sm" variant="ghost" aria-label={t("palette.moreTools")}>
             <MoreHorizontal className="size-4" aria-hidden="true" />
           </Button>
           <Dropdown.Popover placement="top end" className="min-w-40">
@@ -327,16 +329,16 @@ export function PaletteWidget({
                 else if (id === "clear-all") onClearAllInk();
               }}
             >
-              <Dropdown.Item id="collapse" textValue="收起工具栏">
-                <Label>收起工具栏</Label>
+              <Dropdown.Item id="collapse" textValue={t("palette.collapse")}>
+                <Label>{t("palette.collapse")}</Label>
               </Dropdown.Item>
               {hasAnyInk ? (
                 <Dropdown.Item
                   id="clear-all"
-                  textValue="清空全部手绘"
+                  textValue={t("palette.clearAllInk")}
                   variant="danger"
                 >
-                  <Label>清空全部手绘</Label>
+                  <Label>{t("palette.clearAllInk")}</Label>
                 </Dropdown.Item>
               ) : null}
             </Dropdown.Menu>
