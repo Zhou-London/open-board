@@ -422,7 +422,7 @@ export function SessionsHomePage() {
                     <Select.Indicator />
                   </Select.Trigger>
                   <Select.Popover placement="bottom start" className="min-w-56">
-                    <ListBox>
+                    <ListBox className="max-h-72 overflow-y-auto">
                       {agents.map((ag) => (
                         <ListBox.Item
                           key={ag.id}

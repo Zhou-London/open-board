@@ -127,7 +127,7 @@ export function NewSessionModal({
                   <Select.Indicator />
                 </Select.Trigger>
                 <Select.Popover>
-                  <ListBox>
+                  <ListBox className="max-h-72 overflow-y-auto">
                     {agents.map((ag) => (
                       <ListBox.Item
                         key={ag.id}

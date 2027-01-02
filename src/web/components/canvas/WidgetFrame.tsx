@@ -183,7 +183,7 @@ export function WidgetFrame({
     (widget.data as { variant?: string }).variant === "annotation";
 
   const surfaceElevationClass = isAnnotation
-    ? "bg-danger-soft ring-1 ring-danger/25 shadow-surface"
+    ? "bg-[color-mix(in_oklab,var(--surface)_92%,var(--danger))] ring-1 ring-danger/30 shadow-surface"
     : mode === "board" || isFullscreen
       ? "shadow-surface"
       : "";

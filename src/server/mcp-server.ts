@@ -1,20 +1,18 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type {
-  CardVariant,
-  CardWidget,
-  FilePreviewWidget,
-  InkGroupWidget,
-  Widget,
-  WidgetChrome,
-  WsEvent,
-} from '../core/index.js';
-import type { McpToolCallResult, McpToolRegistration } from '../core/extension.js';
 import {
-  BoardStore,
   findNonOverlappingPosition,
   nextZIndex,
-} from './board-store.js';
+  type CardVariant,
+  type CardWidget,
+  type FilePreviewWidget,
+  type InkGroupWidget,
+  type Widget,
+  type WidgetChrome,
+  type WsEvent,
+} from '../core/index.js';
+import type { McpToolCallResult, McpToolRegistration } from '../core/extension.js';
+import { BoardStore } from './board-store.js';
 import { validateWorkspaceFile } from './file-browser.js';
 import type { WidgetRegistry } from './widget-registry.js';
 

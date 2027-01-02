@@ -9,7 +9,7 @@ export function App() {
   return (
     <ThemeProvider>
       <SettingsProvider>
-        <Toast.Provider placement="top" />
+        <Toast.Provider placement="top end" maxVisibleToasts={2} />
         <BrowserRouter>
           <Routes>
             <Route path="/" element={<SessionsHomePage />} />

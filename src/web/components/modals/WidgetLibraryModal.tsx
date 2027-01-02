@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   Button,
@@ -43,6 +43,7 @@ export function WidgetLibraryModal({
   const [inspectLoadingType, setInspectLoadingType] = useState<string | null>(null);
   const [confirmDeleteType, setConfirmDeleteType] = useState<string | null>(null);
   const [deletingType, setDeletingType] = useState<string | null>(null);
+  const bodyAnchorRef = useRef<HTMLDivElement | null>(null);
 
   const loadLibrary = useCallback(async () => {
     setLoading(true);
@@ -85,6 +86,7 @@ export function WidgetLibraryModal({
   };
 
   const handleDelete = async (item: WidgetManifest) => {
+    if (deletingType) return;
     if (confirmDeleteType !== `${item.scope}:${item.type}`) {
       setConfirmDeleteType(`${item.scope}:${item.type}`);
       return;
@@ -101,6 +103,7 @@ export function WidgetLibraryModal({
       toast.success(t("library.deleted", { name: item.name }));
       await loadLibrary();
       onChanged?.();
+      bodyAnchorRef.current?.closest<HTMLElement>('[role="dialog"]')?.focus();
     } catch (err) {
       toast.danger(err instanceof Error ? err.message : t("library.deleteError"));
     } finally {
@@ -127,6 +130,7 @@ export function WidgetLibraryModal({
           </Modal.Header>
 
           <Modal.Body className="flex flex-col gap-4 pt-2">
+            <div ref={bodyAnchorRef} className="contents">
             {showTabs ? (
               <Tabs
                 selectedKey={tab}
@@ -239,7 +243,6 @@ export function WidgetLibraryModal({
                               size="sm"
                               variant={isConfirming ? "danger" : "ghost"}
                               isPending={isDeleting}
-                              isDisabled={isDeleting}
                               onPress={() => void handleDelete(item)}
                             >
                               <Trash2 className="size-3.5" aria-hidden="true" />
@@ -259,6 +262,7 @@ export function WidgetLibraryModal({
                 </div>
               </ScrollShadow>
             )}
+            </div>
           </Modal.Body>
 
           <Modal.Footer>

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   Alert,
   Button,
@@ -29,6 +29,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
   const { settings, saving, updateSettings } = useOpenBoardSettings();
   const { t } = useI18n();
   const [error, setError] = useState<string | null>(null);
+  const savedToastIdRef = useRef<string | null>(null);
 
   const applyChange = async (patch: Partial<OpenBoardSettings>) => {
     if (saving) return;
@@ -36,7 +37,11 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     const nextLocale = resolveLocale(patch.locale ?? settings.locale);
     try {
       const saved = await updateSettings(patch);
-      toast.success(formatMessage(resolveLocale(saved.locale), "settings.saved"));
+      if (savedToastIdRef.current) toast.close(savedToastIdRef.current);
+      savedToastIdRef.current = toast.success(
+        formatMessage(resolveLocale(saved.locale), "settings.saved"),
+        { timeout: 2200 },
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : formatMessage(nextLocale, "settings.saveError"));
     }

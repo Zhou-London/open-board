@@ -591,14 +591,14 @@ export function InfiniteBoard({
     };
   }, [clearSmoothTimer, resolveNativeZoom]);
 
-  const stepZoom = (delta: number) => {
+  const zoomTo = (targetZoom: number) => {
     const el = containerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const cx = rect.width / 2;
     const cy = rect.height / 2;
     const curr = localViewportRef.current;
-    const nextZoom = clampZoom(curr.zoom + delta);
+    const nextZoom = clampZoom(targetZoom);
     const scaleChange = nextZoom / curr.zoom;
     const next: BoardViewport = {
       x: Math.round(cx - (cx - curr.x) * scaleChange),
@@ -616,18 +616,8 @@ export function InfiniteBoard({
     }, 240);
   };
 
-  const resetZoom = () => {
-    const next: BoardViewport = { ...localViewportRef.current, zoom: 1 };
-    clearSmoothTimer();
-    setSmoothPan(true);
-    setLocalViewport(next);
-    onViewportCommitRef.current(next);
-    smoothTimerRef.current = window.setTimeout(() => {
-      smoothTimerRef.current = null;
-      setSmoothPan(false);
-      setNativeZoom(resolveNativeZoom(localViewportRef.current.zoom));
-    }, 240);
-  };
+  const stepZoom = (delta: number) => zoomTo(localViewportRef.current.zoom + delta);
+  const resetZoom = () => zoomTo(1);
 
   const liveStrokePath = useMemo(() => {
     if (!liveStroke) return null;

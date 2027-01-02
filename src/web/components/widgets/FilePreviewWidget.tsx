@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Chip, ScrollShadow, Skeleton, Spinner, Tooltip } from "@heroui/react";
-import { FileCode2, RefreshCw } from "lucide-react";
+import { Check, FileCode2, RefreshCw } from "lucide-react";
 import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
 import c from "highlight.js/lib/languages/c";
@@ -72,7 +72,15 @@ export function FilePreviewWidget({ data, host }: WidgetComponentProps<FilePrevi
   const [file, setFile] = useState<FileReadResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [justRefreshed, setJustRefreshed] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const refreshTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
+    };
+  }, []);
 
   const loadFile = useCallback(
     async (manual = false) => {
@@ -81,12 +89,24 @@ export function FilePreviewWidget({ data, host }: WidgetComponentProps<FilePrevi
         setLoading(false);
         return;
       }
-      if (manual) setRefreshing(true);
-      else setLoading((prev) => prev || file === null);
+      if (manual) {
+        setRefreshing(true);
+        setJustRefreshed(false);
+      } else {
+        setLoading((prev) => prev || file === null);
+      }
       setError(null);
       try {
         const fresh = await host.readFile(relPath, startLine, endLine);
         setFile(fresh);
+        if (manual) {
+          setJustRefreshed(true);
+          if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
+          refreshTimerRef.current = window.setTimeout(() => {
+            setJustRefreshed(false);
+            refreshTimerRef.current = null;
+          }, 900);
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : formatMessage(host.locale, "filePreview.readError"));
       } finally {
@@ -134,7 +154,7 @@ export function FilePreviewWidget({ data, host }: WidgetComponentProps<FilePrevi
               {rangeLabel}
             </span>
           ) : null}
-          <Tooltip delay={400}>
+          <Tooltip delay={250}>
             <Button
               isIconOnly
               size="sm"
@@ -145,11 +165,13 @@ export function FilePreviewWidget({ data, host }: WidgetComponentProps<FilePrevi
             >
               {refreshing ? (
                 <Spinner size="sm" color="current" />
+              ) : justRefreshed ? (
+                <Check className="size-3.5 text-success" aria-hidden="true" />
               ) : (
                 <RefreshCw className="size-3.5" aria-hidden="true" />
               )}
             </Button>
-            <Tooltip.Content>
+            <Tooltip.Content placement="bottom">
               <p>{formatMessage(host.locale, "filePreview.refreshTooltip")}</p>
             </Tooltip.Content>
           </Tooltip>

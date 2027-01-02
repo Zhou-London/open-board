@@ -108,10 +108,10 @@ function resolveDefaultWebDistDir(): string {
   return path.resolve(__dirname, '../web');
 }
 
+export { findNonOverlappingPosition } from '../core/index.js';
 export {
   BoardStore,
   RevisionConflictError,
-  findNonOverlappingPosition,
   makeSessionBoardId,
   parseSessionBoardId,
 } from './board-store.js';

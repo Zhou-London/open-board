@@ -27,6 +27,7 @@ import {
   ShieldCheck,
   StickyNote,
 } from "lucide-react";
+import { findNonOverlappingPosition, nextZIndex } from "../../core/layout";
 import type {
   AiChatWidget as AiChatWidgetType,
   BoardState,
@@ -88,10 +89,6 @@ export interface BoardPageProps {
 
 function isInkGroupWidget(w: Widget): w is InkGroupWidgetType {
   return w.type === "ink-group";
-}
-
-function findNextZ(widgets: Widget[]): number {
-  return widgets.reduce((max, w) => Math.max(max, w.layout.z ?? 1), 1) + 1;
 }
 
 function packInkGroupFromBoardStrokes(
@@ -754,7 +751,7 @@ export function BoardPage({
   const handleBringToFront = useCallback(
     (widgetId: string) => {
       mutateBoard((prev) => {
-        const nextZ = findNextZ(prev.widgets);
+        const nextZ = nextZIndex(prev.widgets);
         return {
           ...prev,
           widgets: prev.widgets.map((w) =>
@@ -772,7 +769,11 @@ export function BoardPage({
         ...prev,
         widgets: prev.widgets.map((w) =>
           w.id === widgetId
-            ? { ...w, layout: nextLayout, updatedAt: new Date().toISOString() }
+            ? {
+                ...w,
+                layout: { ...nextLayout, z: Math.max(w.layout.z ?? 1, nextLayout.z ?? 1) },
+                updatedAt: new Date().toISOString(),
+              }
             : w,
         ),
       }));
@@ -848,7 +849,7 @@ export function BoardPage({
 
       mutateBoard((prev) => {
         const now = new Date().toISOString();
-        const nextZ = findNextZ(prev.widgets);
+        const nextZ = nextZIndex(prev.widgets);
         if (nearby) {
           const globalStrokes = [
             ...nearby.data.strokes.map((st) => shiftStroke(st, nearby.layout.x, nearby.layout.y)),
@@ -955,7 +956,7 @@ export function BoardPage({
         primary.title,
         allGlobal,
         (primary.data.revision ?? 0) + 1,
-        findNextZ(current.widgets),
+        nextZIndex(current.widgets),
         primary.createdAt,
       );
       mutateBoard((prev) => ({
@@ -1009,7 +1010,7 @@ export function BoardPage({
         t("board.splitInkTitle"),
         splitGlobal,
         1,
-        findNextZ(nextWidgets),
+        nextZIndex(nextWidgets),
         new Date().toISOString(),
       );
       mutateBoard((prev) => ({ ...prev, widgets: [...nextWidgets, created] }));
@@ -1050,13 +1051,14 @@ export function BoardPage({
   const handleClearAllInk = useCallback(() => {
     const current = boardRef.current;
     if (!current) return;
+    cancelPenIdleTimer();
     pushInkHistorySnapshot(current);
     mutateBoard((prev) => ({
       ...prev,
       widgets: prev.widgets.filter((w) => w.type !== "ink-group"),
     }));
     setSelectedCanvasWidgetId(null);
-  }, [mutateBoard, pushInkHistorySnapshot]);
+  }, [cancelPenIdleTimer, mutateBoard, pushInkHistorySnapshot]);
 
   const handleInkLayoutCommit = useCallback(
     (widgetId: string, nextLayout: WidgetLayout, scaledStrokes?: SketchStroke[]) => {
@@ -1109,7 +1111,7 @@ export function BoardPage({
         .slice(half)
         .map((st) => shiftStroke(st, target.layout.x, target.layout.y));
 
-      const nextZ = findNextZ(current!.widgets);
+      const nextZ = nextZIndex(current!.widgets);
       const updatedFirst = packInkGroupFromBoardStrokes(
         target.id,
         target.title,
@@ -1143,11 +1145,12 @@ export function BoardPage({
     const now = new Date().toISOString();
     mutateBoard((prev) => {
       const inkCount = prev.widgets.filter(isInkGroupWidget).length + 1;
+      const pos = findNonOverlappingPosition(prev.widgets, 480, 360);
       const created: InkGroupWidgetType = {
         id: newId,
         type: "ink-group",
         title: t("board.inkNoteTitle", { count: inkCount }),
-        layout: { x: 448, y: 24, w: 480, h: 360, z: findNextZ(prev.widgets) },
+        layout: { x: pos.x, y: pos.y, w: 480, h: 360, z: nextZIndex(prev.widgets) },
         createdAt: now,
         updatedAt: now,
         createdBy: "user",
@@ -1165,17 +1168,17 @@ export function BoardPage({
       mutateBoard((prev) => {
         const w = params.variant === "annotation" ? 360 : 464;
         const h = params.variant === "annotation" ? 240 : 380;
-        const count = prev.widgets.length;
+        const pos = findNonOverlappingPosition(prev.widgets, w, h);
         const card: CardWidgetType = {
           id: newId,
           type: "card",
           title: params.title,
           layout: {
-            x: 448 + (count % 2) * 32,
-            y: 24 + (count % 4) * 32,
+            x: pos.x,
+            y: pos.y,
             w,
             h,
-            z: findNextZ(prev.widgets),
+            z: nextZIndex(prev.widgets),
           },
           createdAt: now,
           updatedAt: now,
@@ -1200,17 +1203,17 @@ export function BoardPage({
       const newId = `w-file-${Date.now().toString(36)}`;
       const now = new Date().toISOString();
       mutateBoard((prev) => {
-        const count = prev.widgets.length;
+        const pos = findNonOverlappingPosition(prev.widgets, 560, 460);
         const widget: FilePreviewWidgetType = {
           id: newId,
           type: "file-preview",
           title: relPath,
           layout: {
-            x: 448 + (count % 2) * 40,
-            y: 24 + (count % 4) * 32,
+            x: pos.x,
+            y: pos.y,
             w: 560,
             h: 460,
-            z: findNextZ(prev.widgets),
+            z: nextZIndex(prev.widgets),
           },
           createdAt: now,
           updatedAt: now,
