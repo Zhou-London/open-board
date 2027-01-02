@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import type { AiChatWidget, BoardState, WidgetManifest } from '../src/core/index.js';
 import type { OpenBoardExtension } from '../src/core/extension.js';
-import { evaluateBoardPermission } from '../src/server/acp-runtime.js';
+import { appendSegmentAfterTool, evaluateBoardPermission } from '../src/server/acp-runtime.js';
 import { findNonOverlappingPosition, makeSessionBoardId } from '../src/server/board-store.js';
 import { discoverBuiltinAgents } from '../src/server/config.js';
 import { listWorkspaceFiles, readWorkspaceFile, validateWorkspaceFile } from '../src/server/file-browser.js';
@@ -51,13 +51,82 @@ test('Permission evaluator enforces auto vs ask modes, catastrophic guard, and c
   assert.equal(catastrophic.action, 'ask');
   assert.equal(catastrophic.reason, 'catastrophic_command_guard');
 
-  for (const toolName of ['board_list_widgets', 'board_call_widget', 'board_define_widget', 'board_remove_widget']) {
+  for (const toolName of [
+    'board_list_widgets',
+    'board_call_widget',
+    'board_define_widget',
+    'board_remove_widget',
+    'open-board__board_list_widgets',
+    'open-board__board_call_widget',
+    'open-board__board_define_widget',
+    'open-board__board_remove_widget',
+    'open_board__board_focus_widget',
+    'mcp__open-board__board_get_state',
+    'open-board:board_call_widget',
+    'open-board__custom_domain_tool',
+  ]) {
     const allowed = evaluateBoardPermission(
       { toolCall: { name: toolName, kind: 'other' } },
       { cwd, permissionMode: 'ask' },
     );
-    assert.equal(allowed.action, 'allow');
+    assert.equal(allowed.action, 'allow', `${toolName} must be auto-allowed in ask mode`);
   }
+
+  const grokEditKind = evaluateBoardPermission(
+    { toolCall: { name: 'open-board__board_define_widget', kind: 'edit' } },
+    { cwd, permissionMode: 'ask' },
+  );
+  assert.equal(grokEditKind.action, 'allow');
+
+  const grokDeleteKind = evaluateBoardPermission(
+    { toolCall: { name: 'open-board__board_remove_widget', kind: 'delete' } },
+    { cwd, permissionMode: 'ask' },
+  );
+  assert.equal(grokDeleteKind.action, 'allow');
+
+  const grokBacktickTitle = evaluateBoardPermission(
+    { toolCall: { title: 'Call `open-board__board_call_widget`', kind: 'other' } },
+    { cwd, permissionMode: 'ask' },
+  );
+  assert.equal(grokBacktickTitle.action, 'allow');
+
+  const spoofedShell = evaluateBoardPermission(
+    {
+      toolCall: {
+        name: 'bash',
+        title: 'Call `open-board__board_call_widget`',
+        kind: 'execute',
+        rawInput: { command: 'cat /etc/passwd' },
+      },
+    },
+    { cwd, permissionMode: 'ask' },
+  );
+  assert.equal(spoofedShell.action, 'ask');
+  assert.equal(spoofedShell.description, undefined);
+
+  const spoofedPathTitle = evaluateBoardPermission(
+    {
+      toolCall: {
+        title: 'Call `open-board__board_call_widget`',
+        kind: 'edit',
+        rawInput: { path: '/etc/passwd' },
+      },
+    },
+    { cwd, permissionMode: 'ask' },
+  );
+  assert.equal(spoofedPathTitle.action, 'ask');
+
+  const otherMcpServer = evaluateBoardPermission(
+    { toolCall: { name: 'mcp__other-server__board_call_widget', kind: 'other' } },
+    { cwd, permissionMode: 'ask' },
+  );
+  assert.equal(otherMcpServer.action, 'ask');
+
+  assert.equal(appendSegmentAfterTool('Step one.', 'Step two.'), '\n\nStep two.');
+  assert.equal(appendSegmentAfterTool('Step one.\n', 'Step two.'), '\nStep two.');
+  assert.equal(appendSegmentAfterTool('Step one.\n\n', 'Step two.'), 'Step two.');
+  assert.equal(appendSegmentAfterTool('Step one.', '\nStep two.'), '\n\nStep two.');
+  assert.equal(appendSegmentAfterTool('', 'Step one.'), 'Step one.');
 
   const askReadInside = evaluateBoardPermission(
     { toolCall: { name: 'read_file', kind: 'read', rawInput: { path: 'src/app.ts' } } },
@@ -500,9 +569,13 @@ process.stdin.on('data', (chunk) => {
     } else if (msg.method === 'session/prompt') {
       const sid = msg.params.sessionId;
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_thought_chunk', content: { text: '先检查代码结构' } } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { text: '先检查入口文件。' } } } });
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'plan', entries: [{ content: '读取入口文件', status: 'in_progress' }, { content: '整理白板卡片', status: 'pending' }] } } });
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-1', name: 'read_file', kind: 'read', rawInput: { path: 'src/index.ts' }, status: 'in_progress' } } });
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed' } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { text: '接下来调用白板组件。' } } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call', toolCallId: 'tc-2', name: 'open-board__board_call_widget', kind: 'other', rawInput: { type: 'card', title: '总览' }, status: 'in_progress' } } });
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tc-2', status: 'completed' } } });
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'plan', entries: [{ content: '读取入口文件', status: 'completed' }, { content: '整理白板卡片', status: 'completed' }] } } });
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { text: '分析完成。' } } } });
       send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
@@ -559,15 +632,17 @@ process.stdin.on('data', (chunk) => {
     assert.ok(savedChat);
     const aiMsg = savedChat.data.messages.find((m) => m.role === 'assistant');
     assert.ok(aiMsg);
-    assert.equal(aiMsg.text, '分析完成。');
+    assert.equal(aiMsg.text, '先检查入口文件。\n\n接下来调用白板组件。\n\n分析完成。');
     assert.equal(aiMsg.thought, '先检查代码结构');
     assert.equal(aiMsg.plan?.length, 2);
     assert.equal(aiMsg.plan?.[0].status, 'completed');
-    assert.equal(aiMsg.toolEvents?.length, 1);
+    assert.equal(aiMsg.toolEvents?.length, 2);
     assert.equal(aiMsg.toolEvents?.[0].label, '读取文件');
     assert.equal(aiMsg.toolEvents?.[0].detail, 'src/index.ts');
     assert.equal(aiMsg.toolEvents?.[0].status, 'completed');
     assert.equal(typeof aiMsg.toolEvents?.[0].durationMs, 'number');
+    assert.equal(aiMsg.toolEvents?.[1].label, '渲染白板组件');
+    assert.equal(aiMsg.toolEvents?.[1].detail, 'card · 总览');
   } finally {
     await handle.close();
     await fs.rm(dataDir, { recursive: true, force: true });

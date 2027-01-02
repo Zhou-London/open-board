@@ -1,7 +1,10 @@
 import { useState } from "react";
 import { Alert, Button, Modal, Spinner, Surface } from "@heroui/react";
 import type { PermissionRequestEvent } from "../../../core/types";
-import { useI18n } from "../../lib/i18n";
+import { getLocalizedToolLabel, useI18n } from "../../lib/i18n";
+import { RichMarkdown } from "../RichMarkdown";
+
+const SINGLE_TOKEN_RE = /^`?[a-z0-9_.:/-]+`?$/i;
 
 interface PermissionModalProps {
   request: PermissionRequestEvent | null;
@@ -9,7 +12,7 @@ interface PermissionModalProps {
 }
 
 export function PermissionModal({ request, onResolve }: PermissionModalProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [submitting, setSubmitting] = useState<"allow_once" | "reject" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -25,6 +28,18 @@ export function PermissionModal({ request, onResolve }: PermissionModalProps) {
       setSubmitting(null);
     }
   };
+
+  const rawTitle = request ? request.title?.trim() || request.toolName : "";
+  const localizedTitle =
+    rawTitle && SINGLE_TOKEN_RE.test(rawTitle) ? getLocalizedToolLabel(rawTitle, "", locale) : "";
+  const actionHint = request
+    ? request.command
+      ? t("permission.requestCommand")
+      : request.targetPath
+        ? t("permission.requestPath")
+        : t("permission.requestThisTool")
+    : "";
+  const extraDescription = request?.description?.trim() ?? "";
 
   return (
     <Modal.Backdrop
@@ -52,11 +67,20 @@ export function PermissionModal({ request, onResolve }: PermissionModalProps) {
 
             {request ? (
               <>
-                <p className="text-sm font-medium text-foreground m-0">
-                  {request.title || request.toolName}
-                </p>
-                {request.description ? (
-                  <p className="text-sm text-muted m-0">{request.description}</p>
+                <div className="text-sm font-medium text-foreground m-0 break-words">
+                  {localizedTitle ? (
+                    <span>{localizedTitle}</span>
+                  ) : (
+                    <RichMarkdown inline markdown={rawTitle} />
+                  )}
+                </div>
+
+                <p className="text-sm text-muted m-0">{actionHint}</p>
+
+                {extraDescription ? (
+                  <div className="text-sm text-muted m-0 break-words">
+                    <RichMarkdown inline markdown={extraDescription} />
+                  </div>
                 ) : null}
 
                 {request.command || request.targetPath ? (

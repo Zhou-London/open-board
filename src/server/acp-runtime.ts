@@ -2,16 +2,18 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type {
-  AcpAgentCapabilities,
-  AcpAgentProfile,
-  AgentPlanEntry,
-  ChatMessage,
-  PermissionMode,
-  PermissionOption,
-  PermissionRequestEvent,
-  PermissionResolveRequest,
-  ToolEventSummary,
+import {
+  isOpenBoardServerName,
+  parseToolName,
+  type AcpAgentCapabilities,
+  type AcpAgentProfile,
+  type AgentPlanEntry,
+  type ChatMessage,
+  type PermissionMode,
+  type PermissionOption,
+  type PermissionRequestEvent,
+  type PermissionResolveRequest,
+  type ToolEventSummary,
 } from '../core/index.js';
 import type { PermissionHookInput, PermissionHookResult } from '../core/extension.js';
 
@@ -82,7 +84,7 @@ export interface PermissionDecision {
   reason: string;
   toolName: string;
   title: string;
-  description: string;
+  description?: string;
   command?: string;
   targetPath?: string;
 }
@@ -119,14 +121,6 @@ const EXEC_TOOL_NAMES = new Set([
   'terminal',
   'delete_file',
   'remove_file',
-]);
-const CORE_MCP_TOOL_NAMES = new Set([
-  'board_list_widgets',
-  'board_call_widget',
-  'board_define_widget',
-  'board_get_state',
-  'board_focus_widget',
-  'board_remove_widget',
 ]);
 const CATASTROPHIC_CMD_RE =
   /(?:^|\s|;|&|\|)(?:rm\s+-[^\s]*r[^\s]*f[^\s]*\s+\/(?:\s|$|\*)|mkfs(?:\.[a-z0-9]+)?\s|dd\s+if=.*of=\/dev\/|shutdown\s|reboot\b|:\(\)\s*\{)/i;
@@ -175,13 +169,42 @@ function resolveCandidatePath(cwd: string, rawPath: string): string {
   return path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(cwd, rawPath);
 }
 
-function stripMcpPrefix(rawName: string): string {
-  return rawName.replace(/^mcp__open-board__/i, '').replace(/^open-board:/i, '');
+function friendlyToolLabel(rawName: string): string {
+  const { bareName } = parseToolName(rawName);
+  return TOOL_LABELS[bareName] ?? bareName;
 }
 
-function friendlyToolLabel(rawName: string): string {
-  const clean = stripMcpPrefix(rawName);
-  return TOOL_LABELS[clean] ?? clean;
+function countTrailingNewlines(text: string): number {
+  let count = 0;
+  for (let i = text.length - 1; i >= 0 && text[i] === '\n'; i -= 1) count += 1;
+  return count;
+}
+
+function countLeadingNewlines(text: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length && text[i] === '\n'; i += 1) count += 1;
+  return count;
+}
+
+export function appendSegmentAfterTool(existing: string, delta: string): string {
+  if (!delta) return '';
+  if (!existing.trimEnd()) return delta;
+  const needed = Math.max(0, 2 - countTrailingNewlines(existing) - countLeadingNewlines(delta));
+  return `${'\n'.repeat(needed)}${delta}`;
+}
+
+function appendTurnChunk(
+  existing: string,
+  delta: string,
+  needsBreak: boolean,
+): { text: string; effectiveDelta: string; needsBreak: boolean } | null {
+  if (!delta) return null;
+  if (needsBreak) {
+    if (!delta.trim() && !delta.includes('\n')) return null;
+    const effectiveDelta = appendSegmentAfterTool(existing, delta);
+    return { text: existing + effectiveDelta, effectiveDelta, needsBreak: false };
+  }
+  return { text: existing + delta, effectiveDelta: delta, needsBreak: false };
 }
 
 function truncateLine(text: string, maxLen: number): string {
@@ -304,11 +327,6 @@ export function evaluateBoardPermission(
   const baseInfo = {
     toolName,
     title: tc.title || toolName,
-    description: command
-      ? `请求执行命令：${command}`
-      : resolvedPath
-        ? `请求访问路径：${resolvedPath}`
-        : `请求调用工具：${toolName}`,
     command,
     targetPath: resolvedPath,
   };
@@ -321,30 +339,28 @@ export function evaluateBoardPermission(
     return { ...baseInfo, action: 'allow', reason: 'auto_permission_mode' };
   }
 
-  const isExecOrDelete =
+  const explicitParsed = explicitToolName ? parseToolName(explicitToolName) : null;
+  const titleParsed = !explicitParsed && tc.title ? parseToolName(tc.title) : null;
+  const resolvedBareName = explicitParsed?.bareName ?? titleParsed?.bareName ?? lowerTool;
+
+  const isExecOrWriteTool =
     Boolean(command) ||
-    kind === 'execute' ||
-    kind === 'delete' ||
+    EXEC_TOOL_NAMES.has(resolvedBareName) ||
     EXEC_TOOL_NAMES.has(lowerTool) ||
-    EXEC_TOOL_NAMES.has(explicitToolName);
-  const isWriteOrEdit =
-    kind === 'edit' ||
-    kind === 'write' ||
-    WRITE_TOOL_NAMES.has(lowerTool) ||
-    WRITE_TOOL_NAMES.has(explicitToolName);
+    WRITE_TOOL_NAMES.has(resolvedBareName) ||
+    WRITE_TOOL_NAMES.has(lowerTool);
 
   const isCoreMcp =
-    serverName === 'open-board' ||
-    explicitToolName.startsWith('mcp__open-board__') ||
-    CORE_MCP_TOOL_NAMES.has(explicitToolName) ||
-    (!explicitToolName &&
-      !resolvedPath &&
-      (kind === '' || kind === 'other') &&
-      (CORE_MCP_TOOL_NAMES.has(lowerTool) || lowerTool.startsWith('mcp__open-board__')));
+    isOpenBoardServerName(serverName) ||
+    Boolean(explicitParsed?.isOpenBoardMcp) ||
+    Boolean(titleParsed?.isOpenBoardMcp && !resolvedPath);
 
-  if (!isExecOrDelete && !isWriteOrEdit && isCoreMcp) {
+  if (!isExecOrWriteTool && isCoreMcp) {
     return { ...baseInfo, action: 'allow', reason: 'open_board_mcp_tool' };
   }
+
+  const isExecOrDelete = isExecOrWriteTool || kind === 'execute' || kind === 'delete';
+  const isWriteOrEdit = kind === 'edit' || kind === 'write';
 
   if (ctx.pluginHooks && ctx.pluginHooks.length > 0) {
     const hookInput: PermissionHookInput = {
@@ -366,7 +382,11 @@ export function evaluateBoardPermission(
     }
   }
 
-  if (!isExecOrDelete && !isWriteOrEdit && (kind === 'read' || READ_TOOL_NAMES.has(lowerTool))) {
+  if (
+    !isExecOrDelete &&
+    !isWriteOrEdit &&
+    (kind === 'read' || READ_TOOL_NAMES.has(resolvedBareName) || READ_TOOL_NAMES.has(lowerTool))
+  ) {
     const gitDir = path.join(path.resolve(ctx.cwd), '.git');
     if (!resolvedPath) return { ...baseInfo, action: 'allow', reason: 'read_tool' };
     if (isPathInsideDir(ctx.cwd, resolvedPath) && !isPathInsideDir(gitDir, resolvedPath)) {
@@ -398,6 +418,8 @@ interface ActiveTurnState {
   startedMs: number;
   text: string;
   thought: string;
+  needsTextBreak: boolean;
+  needsThoughtBreak: boolean;
   plan: AgentPlanEntry[];
   tools: Map<string, ToolEventSummary & { startedMs: number }>;
   handlers: AcpTurnHandlers;
@@ -408,6 +430,7 @@ interface SessionReplayCollector {
   messages: ChatMessage[];
   activeRole: 'user' | 'assistant' | null;
   activeText: string;
+  needsTextBreak: boolean;
 }
 
 interface SessionMetaBinding {
@@ -683,6 +706,12 @@ export class AcpClientConnection {
 
     const collector = this.replayCollectors.get(sessionId);
     if (collector) {
+      if (kind === 'tool_call' || kind === 'tool_call_update') {
+        if (collector.activeRole === 'assistant' && collector.activeText.length > 0) {
+          collector.needsTextBreak = true;
+        }
+        return;
+      }
       if (kind === 'user_message_chunk' || kind === 'agent_message_chunk') {
         const role: 'user' | 'assistant' = kind === 'user_message_chunk' ? 'user' : 'assistant';
         const delta = extractTextFromChunkContent(update.content ?? update.text ?? update.delta);
@@ -695,9 +724,18 @@ export class AcpClientConnection {
               createdAt: new Date().toISOString(),
             });
             collector.activeText = '';
+            collector.needsTextBreak = false;
           }
           collector.activeRole = role;
-          collector.activeText += delta;
+          const next = appendTurnChunk(
+            collector.activeText,
+            delta,
+            role === 'assistant' && collector.needsTextBreak,
+          );
+          if (next) {
+            collector.activeText = next.text;
+            collector.needsTextBreak = next.needsBreak;
+          }
         }
       }
       return;
@@ -708,18 +746,23 @@ export class AcpClientConnection {
 
     if (kind === 'agent_message_chunk') {
       const delta = extractTextFromChunkContent(update.content ?? update.text ?? update.delta);
-      if (delta) {
-        turn.text += delta;
-        turn.handlers.onChunk?.(delta, turn.text);
+      const next = appendTurnChunk(turn.text, delta, turn.needsTextBreak);
+      if (next) {
+        turn.text = next.text;
+        turn.needsTextBreak = next.needsBreak;
+        turn.handlers.onChunk?.(next.effectiveDelta, turn.text);
       }
       return;
     }
 
     if (kind === 'agent_thought_chunk') {
       const delta = extractTextFromChunkContent(update.content ?? update.text ?? update.delta);
-      if (delta) {
-        turn.thought += delta;
-        turn.handlers.onThoughtChunk?.(delta, turn.thought);
+      if (delta && turn.text.length > 0) turn.needsTextBreak = true;
+      const next = appendTurnChunk(turn.thought, delta, turn.needsThoughtBreak);
+      if (next) {
+        turn.thought = next.text;
+        turn.needsThoughtBreak = next.needsBreak;
+        turn.handlers.onThoughtChunk?.(next.effectiveDelta, turn.thought);
       }
       return;
     }
@@ -732,9 +775,11 @@ export class AcpClientConnection {
     }
 
     if (kind === 'tool_call' || kind === 'tool_call_update') {
+      if (turn.text.length > 0) turn.needsTextBreak = true;
+      if (turn.thought.length > 0) turn.needsThoughtBreak = true;
       const id = String(update.toolCallId ?? update.id ?? `tool_${Date.now()}`);
       const prev = turn.tools.get(id);
-      const rawName = String(update.name ?? update.title ?? prev?.name ?? update.kind ?? '工具调用');
+      const rawName = String(update.name ?? update.title ?? prev?.name ?? update.kind ?? 'tool');
       const rawStatus = String(
         update.status ?? (kind === 'tool_call' ? 'in_progress' : prev?.status ?? 'in_progress'),
       ).toLowerCase();
@@ -832,9 +877,9 @@ export class AcpClientConnection {
         options.length > 0
           ? options
           : [
-              { optionId: 'allow_once', name: '仅本次允许', kind: 'allow_once' },
-              { optionId: 'allow_always', name: '本会话允许', kind: 'allow_always' },
-              { optionId: 'reject_once', name: '拒绝', kind: 'reject_once' },
+              { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+              { optionId: 'allow_always', name: 'Allow always', kind: 'allow_always' },
+              { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
             ],
       createdAt: new Date().toISOString(),
     };
@@ -1035,6 +1080,7 @@ export class AcpClientConnection {
       messages: [],
       activeRole: null,
       activeText: '',
+      needsTextBreak: false,
     };
     this.replayCollectors.set(params.sessionId, collector);
     try {
@@ -1206,6 +1252,8 @@ export class AcpClientConnection {
       startedMs: Date.now(),
       text: '',
       thought: '',
+      needsTextBreak: false,
+      needsThoughtBreak: false,
       plan: [],
       tools: new Map(),
       handlers: handlers ?? {},

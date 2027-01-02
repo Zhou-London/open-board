@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from "react";
+import { parseToolName } from "../../core/tool-names";
 import type { LocalePreference } from "../../core/types";
 import { useOpenBoardSettings } from "./settings";
 
@@ -130,6 +131,9 @@ const zh = {
 
   // Permission Modal
   "permission.title": "需要确认操作权限",
+  "permission.requestCommand": "请求执行以下命令",
+  "permission.requestPath": "请求访问以下路径",
+  "permission.requestThisTool": "请求调用此工具",
   "permission.submitError": "提交确认失败，请重试。",
   "permission.reject": "拒绝",
   "permission.allow": "允许",
@@ -478,6 +482,9 @@ const en: Record<MessageKey, string> = {
   "filePicker.empty": "No previewable files in this folder",
 
   "permission.title": "Confirm tool permission",
+  "permission.requestCommand": "Run the following command",
+  "permission.requestPath": "Access the following path",
+  "permission.requestThisTool": "Allow this tool call",
   "permission.submitError": "Failed to submit decision. Please try again.",
   "permission.reject": "Deny",
   "permission.allow": "Allow",
@@ -749,11 +756,8 @@ export function getLocalizedToolLabel(
   fallbackLabel: string,
   locale: ResolvedLocale,
 ): string {
-  const clean = rawName
-    .replace(/^mcp__open-board__/i, "")
-    .replace(/^open-board:/i, "")
-    .trim();
-  const key = TOOL_NAME_KEY[clean];
+  const { bareName } = parseToolName(rawName);
+  const key = TOOL_NAME_KEY[bareName];
   return key ? formatMessage(locale, key) : fallbackLabel;
 }
 

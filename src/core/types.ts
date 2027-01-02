@@ -299,7 +299,7 @@ export interface PermissionRequestEvent {
   agentId: string;
   toolName: string;
   title: string;
-  description: string;
+  description?: string;
   command?: string;
   targetPath?: string;
   options: PermissionOption[];

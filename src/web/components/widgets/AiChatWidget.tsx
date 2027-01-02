@@ -34,6 +34,7 @@ import {
   Wrench,
   XCircle,
 } from "lucide-react";
+import { parseToolName } from "../../../core/tool-names";
 import type {
   AiChatWidget as AiChatWidgetType,
   ChatMessage,
@@ -77,8 +78,11 @@ function blobToBase64(blob: Blob, errorMessage: string): Promise<string> {
 function renderToolIcon(tool: ToolEventSummary) {
   const cls = "size-3.5 shrink-0 text-muted";
   const kind = (tool.kind ?? "").toLowerCase();
-  const name = tool.name.toLowerCase();
-  if (name.includes("board_")) return <Blocks className={cls} aria-hidden="true" />;
+  const parsed = parseToolName(tool.name);
+  const name = parsed.bareName;
+  if (parsed.isOpenBoardMcp || name.includes("board_")) {
+    return <Blocks className={cls} aria-hidden="true" />;
+  }
   if (kind === "read" || name.includes("read") || name.includes("view")) {
     return <FileText className={cls} aria-hidden="true" />;
   }
